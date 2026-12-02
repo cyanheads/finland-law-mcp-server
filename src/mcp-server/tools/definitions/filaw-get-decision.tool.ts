@@ -16,11 +16,15 @@ import {
   decisionSummary,
   decisionSummarySchema,
 } from '../../../services/finlex/document-metadata.js';
+import { decisionExpression, decisionNumber } from '../../../services/finlex/routes.js';
 import {
-  decisionSlugs,
+  decisionCourts,
+  decisionSlug,
+  decisionType,
+  decisionTypes,
+  inputLanguage,
   knownStatuteNumber,
   type Language,
-  languages,
   statuteSlugs,
 } from '../../../services/finlex/vocabulary.js';
 import {
@@ -32,6 +36,7 @@ import {
   plain,
   sourceLink,
 } from '../../../services/finlex/xml.js';
+import { readBatch } from './read-batch.js';
 
 const parts = ['introduction', 'background', 'arguments', 'motivation', 'decision'] as const;
 const selection = z
@@ -40,23 +45,25 @@ const selection = z
       .string()
       .trim()
       .min(1)
-      .describe('Precedent citation such as KKO:2024:12 or a numeric Finnish ECLI.'),
+      .describe(
+        'Published decision citation, numeric Finnish ECLI, or exact Finlex decision URI returned by search.',
+      ),
     z
       .object({
-        court: z.enum(['KKO', 'KHO']).describe('Court abbreviation.'),
+        court: z.enum(decisionCourts).describe('Court abbreviation.'),
         type: z
-          .enum(['precedent', 'other_decision', 'summary_archive'])
-          .default('precedent')
-          .describe('Collection within this court. The summary archive belongs to KHO.'),
+          .enum(decisionTypes)
+          .optional()
+          .describe('Defaults to precedent for KKO and KHO or decision for TT and MAO.'),
         year: z.number().int().min(1000).max(9999).describe('Decision year.'),
         number: z
           .string()
-          .regex(/^(?:I{1,3}-)?[0-9]+$/u)
-          .describe('Decision identifier including its Roman series, where recorded.'),
+          .regex(new RegExp(`^${decisionNumber}$`, 'u'))
+          .describe('Decision identifier including its published series, such as A-II-80.'),
       })
       .describe('Court, collection, year and number for a specific decision.'),
   ])
-  .describe('ECLI, court citation, or structured decision identifier.');
+  .describe('ECLI, court citation, Finlex decision URI, or structured decision identifier.');
 
 const citationSchema = z
   .object({
@@ -101,16 +108,18 @@ function citations(intro: Element | undefined, uri: string, language: Language) 
 
 /** Return the full published decision body or only the selected sections. */
 export const getDecisionTool = tool('filaw_get_decision', {
+  title: 'Read Finnish Court Decisions',
   description:
-    'Read up to ten Finnish Supreme Court or Supreme Administrative Court decisions by ECLI, court citation, or collection and number. Omit sections for the full published body. Early KKO records may contain a short summary only.',
+    'Read up to ten KKO, KHO, TT or MAO decisions by Finlex URI, court citation, ECLI, or collection and number. A URI selects its own expression language. Omit sections for the full published body. Early KKO records may contain a short summary only.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     decisions: z
       .array(selection)
       .min(1)
-      .max(10)
-      .describe('One to ten decision selectors, returned in request order.'),
-    language: z.enum(languages).default('fin').describe('Finnish (fin) or Swedish (swe).'),
+      .describe(
+        'Processes the first ten decision selectors in request order and returns the rest in deferred.',
+      ),
+    language: inputLanguage.describe('Finnish (fin) or Swedish (swe).'),
     sections: z
       .array(z.enum(parts))
       .min(1)
@@ -119,6 +128,14 @@ export const getDecisionTool = tool('filaw_get_decision', {
   }),
   output: z.object({
     source: z.string().describe('Finlex attribution.'),
+    deferred: z
+      .array(selection)
+      .optional()
+      .describe('Unprocessed decision selectors for the next call.'),
+    notices: z
+      .array(z.string())
+      .optional()
+      .describe('Applied batch limit when selectors are deferred.'),
     decisions: z
       .array(
         z
@@ -129,6 +146,13 @@ export const getDecisionTool = tool('filaw_get_decision', {
                   .literal('not_found')
                   .describe('The selector did not identify a published expression.'),
                 found: z.literal(false).describe('No matching decision was confirmed.'),
+                stage: z
+                  .enum(['parse', 'lookup'])
+                  .describe('The stage at which resolution failed.'),
+                reason: z
+                  .literal('unsupported_decision_type')
+                  .optional()
+                  .describe('This court does not publish the selected collection.'),
                 selector: selection,
                 guidance: z.string().describe('How to find the decision or retry.'),
               })
@@ -167,52 +191,91 @@ export const getDecisionTool = tool('filaw_get_decision', {
           ])
           .describe('Outcome of one decision selector.'),
       )
-      .describe('A separate result for each decision selector.'),
+      .describe('A separate result for each processed decision selector.'),
   }),
   errors: [
     {
-      reason: 'unsupported_decision_type',
-      code: JsonRpcErrorCode.ValidationError,
-      when: 'The requested court does not publish this decision collection.',
-      recovery: 'Use KHO for summary_archive or select precedent or other_decision.',
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the published decision directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Open the original decision directly in Finlex.',
+      thrownBy: 'service',
     },
   ],
   async handler({ decisions, language, sections }, ctx) {
-    const prepared = decisions.map((selector) => {
+    const { selected, continuation } = readBatch(decisions, 10);
+    const prepared = selected.map((selector) => {
+      if (typeof selector === 'string') {
+        const expression = decisionExpression(selector);
+        if (expression) return { selector, ...expression, ecli: undefined };
+      }
       const parsed = typeof selector === 'string' ? parseDecisionCitation(selector) : selector;
       if (!parsed) return { selector };
-      const type = 'type' in parsed ? parsed.type : 'precedent';
-      if (type === 'summary_archive' && parsed.court !== 'KHO')
-        throw ctx.fail('unsupported_decision_type');
-      const slug =
-        type === 'summary_archive'
-          ? decisionSlugs.KHO.summary_archive
-          : decisionSlugs[parsed.court][type];
-      return { selector, parsed, type, slug };
+      const primary = decisionType(parsed.court);
+      const type = parsed.type ?? primary;
+      const slug = decisionSlug(parsed.court, type);
+      if (!slug) {
+        return {
+          selector,
+          reason: 'unsupported_decision_type' as const,
+          guidance:
+            type === 'summary_archive' && parsed.court === 'KKO'
+              ? 'Use KHO for summary_archive or select precedent or other_decision.'
+              : `Omit type or use ${primary} for ${parsed.court}.`,
+        };
+      }
+      const path = `/akn/fi/doc/${slug}/${parsed.year}/${parsed.number}/${language}@`;
+      return {
+        selector,
+        court: parsed.court,
+        year: parsed.year,
+        type,
+        path,
+        language,
+        ecli: 'ecli' in parsed ? parsed.ecli : undefined,
+      };
     });
     const results = await Promise.all(
-      prepared.map(async ({ selector, parsed, type, slug }) => {
-        const miss = {
+      prepared.map(async (item) => {
+        const { selector } = item;
+        const miss = (stage: 'parse' | 'lookup') => ({
           status: 'not_found' as const,
           found: false as const,
           selector,
+          stage,
           guidance:
-            'Use filaw_search_decisions with the court, type, and year, or try the other language.',
-        };
-        if (!parsed || !type || !slug) return miss;
-        const root = await getDocument(
-          `/akn/fi/doc/${slug}/${parsed.year}/${parsed.number}/${language}@`,
-          ctx.signal,
-        );
-        if (!root) return miss;
+            stage === 'parse'
+              ? 'Supply a published decision number, a numeric Finnish ECLI, or an exact Finlex decision URI.'
+              : 'Use filaw_search_decisions with the court, type, and year, or try the other language.',
+        });
+        if (item.reason) return { ...miss('parse'), reason: item.reason, guidance: item.guidance };
+        if (!item.path) return miss('parse');
+        const root = await getDocument(item.path, ctx.signal);
+        if (!root) return miss('lookup');
         const summary = decisionSummary(root);
-        if (
-          'ecli' in parsed &&
-          parsed.ecli &&
-          summary.ecli &&
-          summary.ecli.toUpperCase() !== parsed.ecli
-        )
-          return miss;
+        if (item.ecli && summary.ecli && summary.ecli.toUpperCase() !== item.ecli)
+          return miss('lookup');
         const body = first(root, 'judgmentBody'),
           intro = first(body, 'introduction');
         const published = children(body).map((node) => ({
@@ -221,16 +284,17 @@ export const getDecisionTool = tool('filaw_get_decision', {
         }));
         const requested: ReadonlySet<string> | undefined = sections && new Set(sections);
         const limited =
-          parsed.court === 'KKO' &&
-          Number(parsed.year) < 1980 &&
+          item.court === 'KKO' &&
+          item.type === 'precedent' &&
+          Number(item.year) < 1980 &&
           !published.some((p) => p.name === 'decision' || p.name === 'motivation');
         return {
           ...summary,
           status: 'found' as const,
           selector,
-          collection: type,
+          collection: item.type,
           headnote: intro ? markdown(intro, summary.uri) : undefined,
-          cited_provisions: citations(intro, summary.uri, language),
+          cited_provisions: citations(intro, summary.uri, item.language),
           sections: published.filter((row) => !requested || requested.has(row.name)),
           missing_sections: (sections ?? []).filter(
             (name) => !published.some((row) => row.name === name),
@@ -241,6 +305,6 @@ export const getDecisionTool = tool('filaw_get_decision', {
         };
       }),
     );
-    return { source: credit, decisions: results };
+    return { source: credit, decisions: results, ...continuation };
   },
 });

@@ -5,12 +5,18 @@
 
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import {
+  decisionCourts,
+  decisionSlug,
   decisionSlugs,
+  decisionTypes,
   languages,
   proposalSlug,
   statuteSlugs,
   translationSlug,
 } from './vocabulary.js';
+
+/** Finlex's unversioned decision path identifier, including an optional historical series. */
+export const decisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-)?[0-9]+';
 
 /** Base URL for Finlex's open-data API and source links. */
 export const finlexApiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
@@ -19,8 +25,10 @@ const courts = new Set<string>(Object.values(decisionSlugs).flatMap(Object.value
 const originalLanguages = new Set<string>(languages);
 const absolutePrefix =
   /^https?:\/\/(?:opendata\.finlex\.fi(?:\/finlex\/avoindata\/v1)?|data\.finlex\.fi|www\.finlex\.fi|finlex\.fi)(?=\/akn\/)/;
-const documentPattern =
-  /^\/akn\/fi\/(act|doc|judgment)\/([a-z-]+)\/(\d{4})\/(\d+(?:-\d+)?|I{1,3}-\d+)\/([a-z]{3})@(latest|\d{8})?$/;
+const documentPattern = new RegExp(
+  String.raw`^/akn/fi/(act|doc|judgment)/([a-z-]+)/(\d{4})/(\d+(?:-\d+)?|${decisionNumber})/([a-z]{3})@(latest|\d{8})?$`,
+);
+const seriesNumber = /[A-Z]/u;
 const commonFilters = new Set([
   'limit',
   'lastSeen',
@@ -39,7 +47,7 @@ export function documentPath(uri: string): string | undefined {
   const match = documentPattern.exec(path);
   // The JavaScript end anchor also accepts a match before a terminal newline.
   if (!match || match[0] !== path) return undefined;
-  const [, family, type, , , language, version] = match;
+  const [, family, type, , number, language, version] = match;
   if (
     !type ||
     !language ||
@@ -49,11 +57,26 @@ export function documentPath(uri: string): string | undefined {
   ) {
     return undefined;
   }
+  if (number && seriesNumber.test(number) && !courts.has(type)) return undefined;
   if (type === translationSlug) {
     return version === 'latest' ? undefined : path;
   }
   if (!originalLanguages.has(language)) return undefined;
   return version && type !== statuteSlugs.consolidated ? undefined : path;
+}
+
+/** Read only a supported decision expression URI, retaining the path's language and collection. */
+export function decisionExpression(uri: string) {
+  const path = documentPath(uri);
+  if (!path) return;
+  const [, , , , slug, year] = path.split('/');
+  const language = languages.find((value) => path.endsWith(`/${value}@`));
+  if (!slug || !year || !language) return;
+  for (const court of decisionCourts) {
+    const type = decisionTypes.find((value) => decisionSlug(court, value) === slug);
+    if (type !== undefined) return { court, type, path, year, language };
+  }
+  return;
 }
 
 /** Convert Finlex judgment identities to their equivalent document transport path. */

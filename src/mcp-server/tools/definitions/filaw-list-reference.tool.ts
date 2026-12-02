@@ -1,8 +1,12 @@
-/** Offline reference for supported Finlex identifiers, filters, and coverage. */
+/**
+ * @fileoverview Offline reference for supported Finlex identifiers, filters, and coverage.
+ * @module mcp-server/tools/definitions/filaw-list-reference
+ */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { credit } from '../../../services/finlex/document-metadata.js';
 import {
+  decisionCourts,
   decisionSlugs,
   languages,
   proposalSlug,
@@ -40,7 +44,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
             selector: z.string().describe('Document or tool collection name.'),
             family: z.enum(['act', 'doc']).describe('Finlex act or document family.'),
             slug: z.string().describe('Finlex collection slug.'),
-            court: z.enum(['KKO', 'KHO']).optional().describe('Court for decision collections.'),
+            court: z.enum(decisionCourts).optional().describe('Court for decision collections.'),
           })
           .describe('One Finlex collection.'),
       )
@@ -113,7 +117,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         })),
         { selector: 'statute_translation', family: 'act' as const, slug: translationSlug },
         { selector: 'government_proposal', family: 'doc' as const, slug: proposalSlug },
-        ...(['KKO', 'KHO'] as const).flatMap((court) =>
+        ...decisionCourts.flatMap((court) =>
           Object.entries(decisionSlugs[court]).map(([selector, slug]) => ({
             selector,
             slug,
@@ -148,7 +152,17 @@ export const listReferenceTool = tool('filaw_list_reference', {
         {
           kind: 'legacy precedent',
           example: 'KKO:1975:I-1',
-          rule: 'The Roman series is part of the pre-1980 KKO number. KKO 1975 I 1 is also accepted.',
+          rule: 'Retain the published series, for example KKO:1981-II-81 or KHO:1985-A-II-80.',
+        },
+        {
+          kind: 'Labour Court decision',
+          example: 'TT 2025:1',
+          rule: 'TT followed by year and number.',
+        },
+        {
+          kind: 'Market Court decision',
+          example: 'MAO:1/2025',
+          rule: 'MAO followed by number/year.',
         },
         {
           kind: 'consolidated expression',

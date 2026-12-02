@@ -4,14 +4,18 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getProvision } from '@/services/finlex/statutes.js';
+import { readBatch } from './read-batch.js';
 import {
   address,
+  commencementBlocks,
   evidence,
   identityFields,
   issues,
   provisionSelector,
   selection,
+  snapshotVariants,
   statuteJson,
 } from './statute-schemas.js';
 
@@ -26,14 +30,22 @@ export const filawGetProvision = tool('filaw_get_provision', {
     provisions: z
       .array(provisionSelector)
       .min(1)
-      .max(10)
       .describe(
-        'One to ten addresses such as 21:1, 7 luku 3 § 2 mom. 1 kohta, or 3 a §. Repeats remain in input order.',
+        'Addresses such as 21:1, 7 luku 3 § 2 mom. 1 kohta, or 3 a §. Processes the first ten and returns the rest in deferred. Repeats remain in input order.',
       ),
   }),
   output: z.object({
     ...identityFields,
+    commencement_blocks: commencementBlocks,
     status: z.enum(['found', 'not_found', 'ambiguous']).describe('Statute resolution outcome.'),
+    deferred: z
+      .array(provisionSelector)
+      .optional()
+      .describe('Unprocessed addresses for the next call.'),
+    notices: z
+      .array(z.string())
+      .optional()
+      .describe('Applied batch limit when addresses are deferred.'),
     provisions: z
       .array(
         z
@@ -51,9 +63,14 @@ export const filawGetProvision = tool('filaw_get_provision', {
                 'Provision status. Unresolved means source evidence does not establish the requested date’s wording.',
               ),
             requested: provisionSelector.describe('Address supplied for this result.'),
+            reason: z
+              .literal('invalid_provision_address')
+              .optional()
+              .describe('The supplied address could not be parsed.'),
             address: address.optional().describe('Resolved address.'),
             candidates: z.array(address).optional().describe('Matching addresses if ambiguous.'),
             heading: z.string().optional().describe('Resolved provision heading.'),
+            snapshot_variants: snapshotVariants,
             guidance: z.string().optional().describe('Next step for an address miss or ambiguity.'),
             snapshot_wording: z
               .string()
@@ -84,8 +101,65 @@ export const filawGetProvision = tool('filaw_get_provision', {
           .describe('Outcome for one requested address.'),
       )
       .optional()
-      .describe('Results in the same order as the provision selectors.'),
+      .describe('Results in the same order as the processed provision selectors.'),
   }),
-  handler: (input, ctx) => getProvision(input, ctx.signal),
+  errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'asof_with_as_enacted',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'An as-enacted read includes an effective date or adoption label.',
+      recovery: 'Omit asof and version, or use the consolidated collection.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'conflicting_statute_selectors',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A consolidated read includes both an effective date and an adoption label.',
+      recovery: 'Choose asof for effective wording or version for an adopted expression.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'before_earliest_served_wording',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The requested date precedes verified source coverage.',
+      recovery: 'Choose a later asof date or consult earlier Statute Book material.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+  ],
+  async handler(input, ctx) {
+    const { selected, continuation } = readBatch(input.provisions, 10);
+    return {
+      ...(await getProvision({ ...input, provisions: selected }, ctx.signal)),
+      ...continuation,
+    };
+  },
   format: statuteJson,
 });

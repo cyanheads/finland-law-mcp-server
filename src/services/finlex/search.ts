@@ -6,11 +6,12 @@
 import { Buffer } from 'node:buffer';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from '@cyanheads/mcp-ts-core';
-import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
-import { documentPath, getDocument, listDocuments, pageDocuments } from './client.js';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { getDocument, listDocuments, pageDocuments } from './client.js';
 import { isOversizedResponse } from './request.js';
-import { expressionKey } from './routes.js';
-import { languages, statuteSlugs } from './vocabulary.js';
+import { documentPath, expressionKey } from './routes.js';
+import { sourceShapeError } from './source-shape-error.js';
+import { inputLanguage, statuteSlugs } from './vocabulary.js';
 import { attr, expressionUri, first } from './xml.js';
 
 const defaultLimit = 5;
@@ -36,7 +37,7 @@ const searchYear = z.number().int().min(1000).max(9999).optional();
 
 /** Search filters shared by statute, court decision, and government proposal discovery. */
 export const searchFilters = z.object({
-  language: z.enum(languages).default('fin').describe('Source expression language.'),
+  language: inputLanguage.describe('Source expression language.'),
   start_year: searchYear.describe('First document year, inclusive.'),
   end_year: searchYear.describe('Last document year, inclusive.'),
   published_since: z
@@ -101,7 +102,9 @@ function makeCursor(query: string, lastSeen: string, capitalized: boolean): stri
 
 function parseCursor(query: string, cursor: string): { lastSeen: string; capitalized: boolean } {
   const invalid = () =>
-    validationError('Use a continuation cursor from the preceding page of this search.');
+    validationError('Use a continuation cursor from the preceding page of this search.', {
+      reason: 'cursor_mismatch',
+    });
   const [payload, encodedSignature, ...extra] = cursor.split('.');
   if (!payload || !encodedSignature || extra.length > 0) throw invalid();
   const expected = signature(query, payload);
@@ -126,7 +129,7 @@ function parseCursor(query: string, cursor: string): { lastSeen: string; capital
 
 function identity(uri: string): string {
   const path = documentPath(uri);
-  if (!path) throw serializationError('Finlex returned an invalid expression in the search page.');
+  if (!path) throw sourceShapeError('Finlex returned an invalid expression in the search page.');
   return expressionKey(path);
 }
 
@@ -138,7 +141,9 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     input.end_year !== undefined &&
     input.start_year > input.end_year
   ) {
-    throw validationError('start_year must be less than or equal to end_year.');
+    throw validationError('start_year must be less than or equal to end_year.', {
+      reason: 'invalid_year_range',
+    });
   }
   const limit = Math.min(input.limit, maximumLimit);
   const notices =
@@ -186,11 +191,11 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   }
   if (listed.length === 0) return { rows: [], limit, notices };
   if (listed.length > limit) {
-    throw serializationError('Finlex returned more expression rows than the requested page size.');
+    throw sourceShapeError('Finlex returned more expression rows than the requested page size.');
   }
   const last = listed.at(-1);
   if (!last || (state && identity(last.akn_uri) === identity(state.lastSeen))) {
-    throw serializationError('Finlex search pagination did not advance.');
+    throw sourceShapeError('Finlex search pagination did not advance.');
   }
   const next_cursor =
     listed.length >= limit
@@ -200,7 +205,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   for (const row of listed) {
     const key = identity(row.akn_uri);
     if (!key.slice(key.lastIndexOf('/') + 1).startsWith(`${input.language}@`)) {
-      throw serializationError('Finlex listed an expression in a different language.');
+      throw sourceShapeError('Finlex listed an expression in a different language.');
     }
     if (!unique.has(key)) unique.set(key, row);
   }
@@ -222,7 +227,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     Array.from(unique, async ([key, row]) => {
       const node = documents.get(key) ?? (await getDocument(row.akn_uri, signal));
       if (!node) {
-        throw serializationError('Finlex listed an expression that could not be retrieved.', {
+        throw sourceShapeError('Finlex listed an expression that could not be retrieved.', {
           expression: row.akn_uri,
         });
       }

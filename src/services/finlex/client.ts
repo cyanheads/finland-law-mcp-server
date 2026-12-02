@@ -4,13 +4,12 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
+import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { DOMImplementation, type Element } from '@xmldom/xmldom';
 import { request, responseLimits } from './request.js';
 import { collectionUrl, documentPath, documentUrl, expressionKey, type Filters } from './routes.js';
+import { sourceShapeError } from './source-shape-error.js';
 import { attr, desc, expressionUri, first, parseDocuments } from './xml.js';
-
-export { documentPath } from './routes.js';
 
 const listSchema = z.array(z.object({ akn_uri: z.string(), status: z.string().optional() }));
 const maxCacheEntries = 64;
@@ -91,7 +90,7 @@ function rememberDocument(
 function parsedKey(node: Element): string {
   const path = documentPath(expressionUri(node));
   if (!path || path.endsWith('@latest')) {
-    throw serializationError('Finlex returned an invalid resolved expression URI.');
+    throw sourceShapeError('Finlex returned an invalid resolved expression URI.');
   }
   return expressionKey(path);
 }
@@ -111,7 +110,7 @@ export async function getDocument(uri: string, signal: AbortSignal): Promise<Ele
     (body, sizeBytes) => {
       const [node, ...others] = parseDocuments(body);
       if (!node || others.length > 0) {
-        throw serializationError('Finlex did not return one document for the expression.');
+        throw sourceShapeError('Finlex did not return one document for the expression.');
       }
       const resolved = parsedKey(node);
       const alias = key.endsWith('@latest') ? key : undefined;
@@ -119,7 +118,7 @@ export async function getDocument(uri: string, signal: AbortSignal): Promise<Ele
         ? resolved.slice(0, resolved.lastIndexOf('@') + 1) === alias.slice(0, -6)
         : resolved === key;
       if (!matching)
-        throw serializationError('Finlex returned a different expression than requested.');
+        throw sourceShapeError('Finlex returned a different expression than requested.');
       return rememberDocument(resolved, node, sizeBytes, { alias });
     },
     { onMissing: () => undefined, limitBytes: responseLimits.expression },
@@ -141,18 +140,16 @@ export async function listDocuments(
       try {
         json = JSON.parse(body);
       } catch (cause) {
-        throw serializationError('Finlex returned a malformed document list.', undefined, {
+        throw sourceShapeError('Finlex returned a malformed document list.', undefined, {
           cause,
         });
       }
       const result = listSchema.safeParse(json);
-      if (!result.success) throw serializationError('Finlex returned an invalid document list.');
+      if (!result.success) throw sourceShapeError('Finlex returned an invalid document list.');
       return result.data.map(({ akn_uri, status }) => {
         const path = documentPath(akn_uri);
         if (path?.split('/')[4] !== type || path.endsWith('@latest')) {
-          throw serializationError(
-            'Finlex returned an invalid expression URI in its document list.',
-          );
+          throw sourceShapeError('Finlex returned an invalid expression URI in its document list.');
         }
         return { akn_uri, ...(status !== undefined && { status }) };
       });
@@ -176,7 +173,7 @@ export async function pageDocuments(
       const keyed = nodes.map((node) => {
         const key = parsedKey(node);
         if (key.split('/')[4] !== type) {
-          throw serializationError('Finlex returned a document outside the requested collection.');
+          throw sourceShapeError('Finlex returned a document outside the requested collection.');
         }
         return { key, node };
       });

@@ -1,19 +1,21 @@
-/** Resolve statute identities against the requested Finlex collection and language. */
+/**
+ * @fileoverview Resolve statute identities against the requested Finlex collection and language.
+ * @module services/finlex/identity
+ */
 
-import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import { parseNumberYear } from './citation-grammar.js';
-import { documentPath, getDocument, listDocuments } from './client.js';
+import { getDocument, listDocuments } from './client.js';
+import { documentTitle } from './document-metadata.js';
+import { documentPath } from './routes.js';
+import { sourceShapeError } from './source-shape-error.js';
 import {
   knownStatuteNumber,
   type Language,
   type StatuteCollection,
   statuteSlugs,
 } from './vocabulary.js';
-import { expressionUri, first, plain } from './xml.js';
-
-/** Parse a provision selector shared by citation lookup and provision reads. */
-export { parseAddress } from './citation-grammar.js';
+import { expressionUri } from './xml.js';
 
 type Found = { status: 'found'; uri: string; number: string; doc: Element };
 type Candidate = { number: string; uri: string; title?: string };
@@ -21,11 +23,6 @@ type Resolution =
   | Found
   | { status: 'ambiguous'; candidates: Candidate[]; guidance: string }
   | { status: 'not_found'; found: false; guidance: string };
-
-/** Return the title recorded in a Finlex XML document, where supplied. */
-export function documentTitle(doc: Element): string | undefined {
-  return plain(first(doc, 'docTitle')) || undefined;
-}
 
 /** Resolve a statute number, exact title, or server-maintained alias. */
 export async function resolveStatute(
@@ -101,7 +98,7 @@ export async function resolveStatute(
     const boundary = rows.at(-1)?.akn_uri;
     if (rows.length < limit) break;
     if (!boundary || boundary === lastSeen) {
-      throw serializationError('Finlex did not advance the statute lookup cursor.');
+      throw sourceShapeError('Finlex did not advance the statute lookup cursor.');
     }
     lastSeen = boundary;
   }

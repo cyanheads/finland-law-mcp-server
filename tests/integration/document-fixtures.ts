@@ -35,6 +35,10 @@ export function page(...expressions: string[]) {
 export function stubFinlex(routes: Parameters<typeof createFetchMock>[0] = []) {
   const http = createFetchMock(routes, {
     onUnhandled(request) {
+      // Statute fixtures have no companion PDF unless a test registers its response.
+      if (request.url.startsWith(`${base}/akn/fi/act/`) && request.url.endsWith('/main.pdf')) {
+        return new Response(null, { status: 404 });
+      }
       throw new Error(`Unexpected Finlex request: ${request.url}`);
     },
   });

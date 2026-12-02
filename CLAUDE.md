@@ -11,6 +11,25 @@
 
 ---
 
+## What's Next?
+
+When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
+
+1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
+2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
+3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
+4. **Add services** — scaffold domain service integrations using the `add-service` skill
+5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
+6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
+7. **Run `devcheck`** — lint, format, typecheck, and security audit
+8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
+9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
+10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
+
+Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
+
+---
+
 ## Finlex
 
 The ten `filaw_*` tools cover statute, proposal, and decision discovery and reads, citation resolution, amendments, and reference vocabulary. Start with [the README](README.md) for the tool surface and [the design notes](docs/design.md) for effective-date reconstruction and source constraints.
@@ -36,15 +55,21 @@ The ten `filaw_*` tools cover statute, proposal, and decision discovery and read
 
 ## Patterns
 
-### Tools
+### Tool
 
-Use [`filaw_search_statutes`](src/mcp-server/tools/definitions/filaw-search-statutes.tool.ts) for a tool with shared search inputs, collection-specific validation, and typed output. Follow [`filaw_get_provision`](src/mcp-server/tools/definitions/filaw-get-provision.tool.ts) for effective-date evidence and partial results.
+Use [`filaw_search_statutes`](src/mcp-server/tools/definitions/filaw-search-statutes.tool.ts) for a tool with shared search inputs, collection-specific validation, and typed output. Follow [`filaw_get_provision`](src/mcp-server/tools/definitions/filaw-get-provision.tool.ts) for effective-date evidence and partial results. The search tools share `searchFilters`, `searchPageFields`, and `searchDocuments` from `src/services/finlex/search.ts`; the statute reads share the schemas in `statute-schemas.ts`.
 
-Each tool exposes the same data in `content[]` and `structuredContent`. Use lossless output for typed evidence, source links, and document text. Do not omit fields merely because a client forwards only one surface.
+Each tool exposes the same data in `content[]` and `structuredContent`. Use lossless output for typed evidence, source links, and document text. Do not omit fields merely because a client forwards only one surface. Every result carries the Finlex attribution and license (`credit` in `src/services/finlex/document-metadata.ts`).
 
-### Configuration and identity
+### Server identity and instructions
 
-[`src/index.ts`](src/index.ts) registers the tools, opts in to framework usage reporting when enabled by the user, and sends Finlex guidance during MCP initialization. Both `name` and `title` are `finland-law-mcp-server`. The framework reads the description from `package.json`. [`.env.example`](.env.example) lists framework settings. Finlex requires no server-specific environment variables.
+[`src/index.ts`](src/index.ts) registers the ten tools and sets both `name` and `title` to `finland-law-mcp-server`, the unscoped package name (`lint:packaging` enforces the match). The framework reads the description from `package.json`, so `createApp()` doesn't repeat it. `instructions` sends Finlex orientation on every `initialize`: citation lookup, dated reads and their evidence, search scope, and the source attribution. `usageReporting` names the report endpoint; nothing is sent unless the user sets `MCP_USAGE_REPORTING=true`.
+
+[`.env.example`](.env.example) lists framework settings. Finlex requires no server-specific environment variables.
+
+### Session posture and shutdown
+
+No tool calls `ctx.requestInput`, so `createApp()` declares `sessionMode: 'stateless'`, the default for a deployment that leaves `MCP_SESSION_MODE` unset. `.env.example`, the `Dockerfile`, and the README env table say the same; keep all four in agreement. Add `sessionMode: { require: 'stateful' }` if a tool ever asks the caller for input mid-handler. The server declares no `setup` or `teardown`.
 
 ---
 
@@ -113,13 +138,32 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ## Structure
 
-| Path | Purpose |
-|:---|:---|
-| `src/index.ts` | Identity, instructions, and tool registration |
-| `src/mcp-server/tools/definitions/` | Ten tool definitions and shared statute schemas |
-| `src/services/finlex/` | Finlex transport, XML parsing, source vocabulary, document reads, and statute history |
-| `tests/integration/` | Fixture-backed integration tests |
-| `docs/tree.md` | Generated project tree |
+```text
+src/
+  index.ts                              # createApp(): identity, instructions, tool registration
+  mcp-server/
+    tools/definitions/                  # 10 tool definitions (*.tool.ts)
+      statute-schemas.ts                # Selection, evidence, and outcome schemas shared by the statute reads
+  services/
+    finlex/
+      request.ts                        # Paced GET transport: start gap, concurrency, cooldown, retries, size caps
+      client.ts                         # List and expression retrieval with the parsed-document cache
+      routes.ts                         # Fixed-origin routes and expression identity validation
+      xml.ts                            # Akoma Ntoso parsing and Markdown rendering
+      search.ts                         # Keyset search and cursors shared by the search tools
+      identity.ts                       # Statute identity resolution by number, title, or abbreviation
+      citation-grammar.ts               # Citation and provision address grammar
+      vocabulary.ts                     # Collection slugs, statute types, curated abbreviations
+      document-metadata.ts              # Decision and proposal summaries, source attribution
+      statute-metadata.ts               # Statute metadata, amendment evidence, version catalogs
+      statutes.ts                       # Statute reads, address resolution, amendment history
+      statute-history.ts                # Effective-date reconstruction by structural path
+tests/
+  integration/                          # Fixture-backed integration tests
+docs/
+  design.md                             # Design notes: effective-date reconstruction, source constraints
+  tree.md                               # Generated project tree (bun run tree)
+```
 
 ---
 
@@ -224,19 +268,11 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ---
 
-## Publishing
-
-Use `git-wrapup`'s "Release PR mode", mode `straight-through`. Open the PR from `release/<version>` and continue with `release-and-publish` in the same run. Fast-forward `main` locally with `git merge --ff-only`, tag its tip, push `main` and the tag, and delete the merged release branch.
-
-Release destinations are npm, the MCP Registry, GHCR, and the GitHub Release's MCP bundle.
-
 ## Bundling
 
-`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips four classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; and build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources. A server using DataCanvas therefore ships a portable bundle without the DuckDB native — `@duckdb/node-api` is an optional peer loaded lazily, so canvas tools report an actionable install hint and every other tool works normally. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected. Consumers who don't need it can delete `manifest.json` and `.mcpbignore`; `lint:packaging` skips cleanly.
+`bun run bundle` produces `dist/finland-law-mcp-server.mcpb` for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips four classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp`, which records the packing machine's paths (compiled `*.node` addons stay); and build-only package files such as the framework's `changelog/`, `scripts/`, and `templates/`. MCPB is stdio-only — HTTP and Docker deployments are unaffected. The `release-and-publish` skill attaches the bundle to the GitHub Release at a stable `releases/latest/download/finland-law-mcp-server.mcpb` URL that powers the README install badge.
 
-**Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
-
-**README install badges** (Claude Desktop `.mcpb`, Cursor, VS Code) and the `base64` / `encodeURIComponent` config-generation commands are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
+**Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`. A user-supplied variable also goes into the plugin manifests — `.claude-plugin/plugin.json` `userConfig` + `env`, `.codex-plugin/mcp.json` `env_vars` (see Checklist).
 
 ---
 
@@ -267,6 +303,14 @@ security: false                            # optional — true ONLY for a source
 
 ---
 
+## Publishing
+
+Use `git-wrapup`'s "Release PR mode", mode `straight-through`. Open the PR from `release/<version>` and continue with `release-and-publish` in the same run. Fast-forward `main` locally with `git merge --ff-only`, tag its tip, push `main` and the tag, and delete the merged release branch.
+
+Release destinations are npm, the MCP Registry, GHCR, and the GitHub Release's MCP bundle.
+
+---
+
 ## Imports
 
 ```ts
@@ -288,9 +332,10 @@ import { searchStatutesTool } from './mcp-server/tools/definitions/filaw-search-
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
 - [ ] `format()` renders all data the LLM needs — different clients forward different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`); both must carry the same data
-- [ ] If wrapping external API: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
-- [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
-- [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
+- [ ] Finlex wrapping: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
+- [ ] Finlex wrapping: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data, and keep established, candidate, and unresolved wording distinct
+- [ ] Finlex wrapping: tests include at least one sparse payload case with omitted upstream fields
+- [ ] Every result carries the Finlex attribution and license (`credit`)
 - [ ] Registered in `createApp()` arrays (directly or via barrel exports)
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
 - [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, Cursor, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`

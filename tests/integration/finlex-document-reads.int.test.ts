@@ -8,11 +8,13 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
 import { getGovernmentProposalTool } from '@/mcp-server/tools/definitions/filaw-get-government-proposal.tool.js';
+import { searchDecisionsTool } from '@/mcp-server/tools/definitions/filaw-search-decisions.tool.js';
 import {
   base,
   courtRoot,
   expectTextParity,
   expression,
+  page,
   proposalRoot,
   stubFinlex,
 } from './document-fixtures.js';
@@ -24,6 +26,93 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('Decision reads', () => {
+  it('keeps a search row usable as an exact selector on a legacy continuation', async () => {
+    const slug = 'supreme-administrative-court-precedent';
+    const legacy = '/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/swe@';
+    const xml = expression(legacy, '<header><docNumber>KHO:1985-A-II-80</docNumber></header>');
+    const query = 'limit=1&langAndVersion=swe%40&sortBy=number';
+    const list = `${base}/akn/fi/doc/${slug}/list?${query}`;
+    http.route(
+      { match: list, respond: Response.json([{ akn_uri: base + legacy }]) },
+      { match: `${base}/akn/fi/doc/${slug}?${query}`, respond: page(xml) },
+      {
+        match: `${list}&lastSeen=${encodeURIComponent(legacy)}`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base}/akn/fi/doc/${slug}/1985/A-II-999/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+    );
+    const args = { court: 'KHO', language: 'swe', limit: 1 } as const;
+    const search = await runToolContract(searchDecisionsTool, args);
+    expectTextParity(search);
+    const { items, next_cursor } = searchDecisionsTool.output.parse(search.structuredContent);
+    expect(items).toMatchObject([{ uri: legacy, number: 'KHO:1985-A-II-80' }]);
+    expect(next_cursor).toEqual(expect.any(String));
+    const selector = items[0]?.uri;
+    if (!selector) throw new Error('Expected a usable decision URI');
+    const read = await runToolContract(getDecisionTool, {
+      decisions: [selector, 'KHO:1985-A-II-999', 'KHO nope'],
+    });
+    expectTextParity(read);
+    expect(read.structuredContent).toMatchObject({
+      decisions: [
+        { status: 'found', collection: 'precedent', uri: legacy },
+        { status: 'not_found', stage: 'lookup' },
+        { status: 'not_found', stage: 'parse' },
+      ],
+    });
+    const continuation = await runToolContract(searchDecisionsTool, {
+      ...args,
+      cursor: next_cursor,
+    });
+    expectTextParity(continuation);
+    expect(continuation.structuredContent).toMatchObject({ items: [] });
+    expect(http.calls).toHaveLength(4);
+  });
+
+  it.each([
+    ['TT', 'labour-court-decision', 'TT 2025:1'],
+    ['MAO', 'market-court-decision', 'MAO:1/2025'],
+  ] as const)(
+    'searches and reads the sole %s collection by default',
+    async (court, slug, number) => {
+      const uri = `/akn/fi/judgment/${slug}/2025/1/fin@`;
+      const path = `${base}/akn/fi/doc/${slug}`;
+      const query = 'limit=5&langAndVersion=fin%40&sortBy=number';
+      const xml = expression(
+        uri,
+        `<header><docNumber>${number}</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+      );
+      http.route(
+        { match: `${path}/list?${query}`, respond: Response.json([{ akn_uri: uri }]) },
+        { match: `${path}?${query}`, respond: page(xml) },
+      );
+      const search = await runToolContract(searchDecisionsTool, { court });
+      expectTextParity(search);
+      expect(search.structuredContent).toMatchObject({ items: [{ uri, number }] });
+      const read = await runToolContract(getDecisionTool, {
+        decisions: [{ court, year: 2025, number: '1' }],
+      });
+      expectTextParity(read);
+      expect(read.structuredContent).toMatchObject({
+        decisions: [{ status: 'found', uri, number, collection: 'decision' }],
+      });
+      const wrong = await runToolContract(searchDecisionsTool, { court, type: 'other_decision' });
+      expect(wrong.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: 'unsupported_decision_type',
+            recovery: { hint: expect.stringContaining('decision') },
+          },
+        },
+      });
+      expect(JSON.stringify(wrong.content)).toContain('unsupported_decision_type');
+      expect(http.calls).toHaveLength(2);
+    },
+  );
+
   it('keeps literal Markdown punctuation distinct from published AKN formatting', async () => {
     const path = `${courtRoot}/2024/85/fin@`;
     const uri = path.replace('/doc/', '/judgment/');
@@ -246,34 +335,31 @@ describe('Decision reads', () => {
     expect(http.calls).toHaveLength(1);
   });
 
-  it('validates the batch limit and exposes unsupported collection recovery', async () => {
+  it('defers decisions past the batch limit and exposes unsupported collection recovery', async () => {
     const selector = 'unknown citation';
-    const full = await runToolContract(getDecisionTool, { decisions: Array(10).fill(selector) });
+    const full = await runToolContract(getDecisionTool, { decisions: Array(11).fill(selector) });
     expectTextParity(full);
     expect(getDecisionTool.output.parse(full.structuredContent).decisions).toHaveLength(10);
-    for (const decisions of [[], Array(11).fill(selector)]) {
-      const invalid = await runToolContract(getDecisionTool, { decisions });
-      expect(invalid).toMatchObject({
-        isError: true,
-        structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
-      });
-      expect(JSON.stringify(invalid.content)).toContain('decisions');
-    }
+    expect(full.structuredContent).toMatchObject({ deferred: [selector] });
+    const empty = await runToolContract(getDecisionTool, { decisions: [] });
+    expect(empty).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+    });
+    expect(JSON.stringify(empty.content)).toContain('decisions');
     const invalid = await runToolContract(getDecisionTool, {
       decisions: [{ court: 'KKO', type: 'summary_archive', year: 2000, number: '1' }],
     });
-    expect(invalid).toMatchObject({
-      isError: true,
-      structuredContent: {
-        error: {
-          data: {
-            reason: 'unsupported_decision_type',
-            recovery: {
-              hint: 'Use KHO for summary_archive or select precedent or other_decision.',
-            },
-          },
+    expectTextParity(invalid);
+    expect(invalid.structuredContent).toMatchObject({
+      decisions: [
+        {
+          status: 'not_found',
+          stage: 'parse',
+          reason: 'unsupported_decision_type',
+          guidance: 'Use KHO for summary_archive or select precedent or other_decision.',
         },
-      },
+      ],
     });
     expect(JSON.stringify(invalid.content)).toContain(
       'Use KHO for summary_archive or select precedent or other_decision.',
@@ -346,6 +432,37 @@ describe('Government proposal reads', () => {
       result: {
         status: 'part_not_found',
         guidance: expect.stringContaining('Omit part to get the outline'),
+      },
+    });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('describes numbered and unnumbered nested headings in outlines and ambiguous candidates', async () => {
+    const uri = `${proposalRoot}/2025/199/fin@`;
+    const body =
+      '<mainBody><hcontainer name="rationale"><heading>Skäl</heading><content><tblock><num>2</num><heading>Motiv</heading><tblock><heading>Bakgrund</heading><tblock><num>2.1.1</num><heading>Motiv</heading><p>Text.</p></tblock></tblock></tblock></content></hcontainer></mainBody>';
+    http.route({ match: base + uri, respond: new Response(expression(uri, body)) });
+    const proposal = 'HE 199/2025';
+    const outline = await runToolContract(getGovernmentProposalTool, { proposal });
+    expectTextParity(outline);
+    const result = getGovernmentProposalTool.output.parse(outline.structuredContent).result;
+    if (result.status !== 'outline') throw new Error('Expected an outline');
+    expect(result.headings).toMatchObject([
+      { selector: 'heading-1', heading: 'Skäl', level: 1 },
+      { selector: 'heading-2', heading: 'Motiv', num: '2', level: 1 },
+      { selector: 'heading-3', heading: 'Bakgrund', level: 2 },
+      { selector: 'heading-4', heading: 'Motiv', num: '2.1.1', level: 3 },
+    ]);
+    expect(result.headings[2]?.num).toBeUndefined();
+    const ambiguous = await runToolContract(getGovernmentProposalTool, { proposal, part: 'Motiv' });
+    expectTextParity(ambiguous);
+    expect(ambiguous.structuredContent).toMatchObject({
+      result: {
+        status: 'ambiguous',
+        candidates: [
+          { selector: 'heading-2', num: '2', level: 1 },
+          { selector: 'heading-4', num: '2.1.1', level: 3 },
+        ],
       },
     });
     expect(http.calls).toHaveLength(1);

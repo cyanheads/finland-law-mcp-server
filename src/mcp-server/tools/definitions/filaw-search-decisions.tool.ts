@@ -17,22 +17,31 @@ import {
   searchPageFields,
   searchText,
 } from '../../../services/finlex/search.js';
-import { decisionSlugs } from '../../../services/finlex/vocabulary.js';
+import {
+  decisionCourts,
+  decisionSlug,
+  decisionType,
+  decisionTypes,
+} from '../../../services/finlex/vocabulary.js';
 
 /** Search the selected court collection and expose the published first headnote paragraph. */
 export const searchDecisionsTool = tool('filaw_search_decisions', {
   title: 'Search Finnish Court Decisions',
   description:
-    'Find KKO or KHO decisions by exact Finlex keyword, year, or publication change date. Results start with the oldest matches. Use filaw_get_decision to read a decision.',
+    'Find KKO, KHO, TT, or MAO decisions by exact Finlex keyword, year, or publication change date. Results start with the oldest matches. Pass a result URI to filaw_get_decision to read it.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
     court: z
-      .enum(['KKO', 'KHO'])
-      .describe('Supreme Court (KKO) or Supreme Administrative Court (KHO).'),
+      .enum(decisionCourts)
+      .describe(
+        'Supreme Court (KKO), Supreme Administrative Court (KHO), Labour Court (TT), or Market Court (MAO).',
+      ),
     type: z
-      .enum(['precedent', 'other_decision', 'summary_archive'])
-      .default('precedent')
-      .describe('Decision collection. The summary archive is available only for KHO.'),
+      .enum(decisionTypes)
+      .optional()
+      .describe(
+        'Defaults to precedent for KKO and KHO or decision for TT and MAO. The summary archive is available only for KHO.',
+      ),
     keyword: searchText.describe(
       'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
     ),
@@ -49,18 +58,66 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
   }),
   errors: [
     {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_year_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The start year is after the end year.',
+      recovery: 'Set start_year to the end year or an earlier year.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'cursor_mismatch',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The continuation cursor is invalid for this search.',
+      recovery: 'Restart without cursor, then continue using next_cursor with the same filters.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'unsupported_decision_type',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The summary archive is available only for KHO.',
+      when: 'The selected court does not publish the requested collection.',
       recovery: 'Use KHO for summary_archive or select precedent or other_decision.',
     },
   ],
   async handler(input, ctx) {
     const { court, type, keyword } = input;
-    if (court === 'KKO' && type === 'summary_archive') {
-      throw ctx.fail('unsupported_decision_type');
-    }
-    const slug = type === 'summary_archive' ? decisionSlugs.KHO[type] : decisionSlugs[court][type];
+    const primary = decisionType(court);
+    const slug = decisionSlug(court, type ?? primary);
+    if (!slug)
+      throw ctx.fail(
+        'unsupported_decision_type',
+        undefined,
+        type === 'summary_archive' && court === 'KKO'
+          ? undefined
+          : { recovery: { hint: `Omit type or use ${primary} for ${court}.` } },
+      );
     const { rows, limit, next_cursor, notices } = await searchDocuments(
       input,
       {

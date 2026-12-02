@@ -5,7 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { provisionIdentifier } from '@/services/finlex/citation-grammar.js';
-import { languages } from '@/services/finlex/vocabulary.js';
+import { inputLanguage, languages } from '@/services/finlex/vocabulary.js';
 
 export const language = z.enum(languages).describe('Finlex expression language.');
 export const collection = z
@@ -30,17 +30,6 @@ export const version = z.union([
     .regex(/^(?!0000)\d{8}$/)
     .describe('Eight-digit adopted expression label YYYYNNNN.'),
 ]);
-
-export const inputLanguage = z
-  .union([
-    z
-      .literal('')
-      .transform(() => 'fin' as const)
-      .describe('Blank defaults to Finnish.'),
-    language,
-  ])
-  .default('fin')
-  .describe('Finnish fin or Swedish swe.');
 
 export const selection = {
   statute,
@@ -139,6 +128,14 @@ export const provisionSelector = z
   ])
   .describe('Written or structured provision selector.');
 
+export const commencementBlocks = z
+  .record(
+    z.string().describe('Adoption label.'),
+    z.string().describe('Published commencement text.'),
+  )
+  .optional()
+  .describe('Commencement blocks keyed by the adoption labels cited in evidence.');
+
 export const evidence = z
   .array(
     z
@@ -150,14 +147,32 @@ export const evidence = z
         act_uri: z.string().optional().describe('Statute Book URI of the controlling act.'),
         effective_from: z.string().optional().describe('Recorded commencement date.'),
         effective_to: z.string().optional().describe('Recorded last effective day.'),
-        commencement: z
+        commencement_label: z
           .string()
           .optional()
-          .describe('Published commencement block with transitional text.'),
+          .describe('Key in commencement_blocks for the published transitional text.'),
       })
       .describe('Evidence for one structural path.'),
   )
   .describe('Source evidence per contributing path.');
+
+export const snapshotVariants = z
+  .array(
+    z
+      .object({
+        label: z.string().describe('Adoption label of this source variant.'),
+        effective_from: z.iso.date().optional().describe('Recorded commencement of this variant.'),
+        wording: z
+          .string()
+          .optional()
+          .describe('Published wording of this variant on a detailed read.'),
+      })
+      .describe('One version of this provision in the Finlex expression.'),
+  )
+  .optional()
+  .describe(
+    'Side-by-side source variants on an exact read, or adopted replacements on a dated read.',
+  );
 
 export const issues = z
   .array(

@@ -3,14 +3,16 @@
  * @module services/finlex/statute-history
  */
 
-import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import { getDocument } from './client.js';
+import { enactedChapterScope } from './enacted-chapter-scope.js';
 import { actNumber, amendmentRows, statuteBasics, statuteLabel } from './statute-metadata.js';
 import { attr, children, expressionUri, first, markdown, plain } from './xml.js';
 
 type Snapshot = ReturnType<typeof statuteSnapshot>;
-type Evidence = {
+/** Source facts attached to one resolved or unresolved structural path. */
+export type Evidence = {
   path: string;
   expression_uri: string;
   label?: string | undefined;
@@ -32,12 +34,19 @@ type Issue = {
     | 'unconfirmed_restoration';
 };
 
+type SnapshotVariant = {
+  label: string;
+  effective_from?: string | undefined;
+  wording: string;
+};
+
 type Resolution = {
   snapshot: Snapshot;
   node: Element;
   text?: string | undefined;
   heading?: string | undefined;
   label?: string | undefined;
+  snapshot_variants?: SnapshotVariant[] | undefined;
   evidence: Evidence[];
   issues: Issue[];
   state: 'effective' | 'future' | 'absent' | 'repealed' | 'snapshot';
@@ -77,6 +86,48 @@ function ownVersion(node: Element) {
   };
 }
 
+/** Recognize distinct version branches while preserving unrelated address collisions. */
+export function versionGroup(nodes: Element[]): { node: Element; label: string }[] | undefined {
+  if (nodes.length < 2) return undefined;
+  let roots = nodes;
+  for (;;) {
+    const anchor = roots[0];
+    if (!anchor) return undefined;
+    const path = elementPath(anchor);
+    if (
+      !path ||
+      !roots.every((node) => node.localName === anchor.localName && elementPath(node) === path)
+    )
+      return undefined;
+    if (roots.every((node) => node.parentElement === anchor.parentElement)) break;
+    const parents = roots.flatMap((node) => node.parentElement ?? []);
+    if (parents.length !== nodes.length || new Set(parents).size !== nodes.length) return undefined;
+    roots = parents;
+  }
+  const labels = new Set<string>();
+  const group: { node: Element; label: string }[] = [];
+  for (const [index, node] of nodes.entries()) {
+    const root = roots[index];
+    if (!root) return undefined;
+    const { label, conflict } = ownVersion(root);
+    if (!label || conflict || labels.has(label)) return undefined;
+    labels.add(label);
+    group.push({ node, label });
+  }
+  return group;
+}
+
+/** Keep one representative of each proven same-address version family in source order. */
+export function logicalSiblings(nodes: Element[]): Element[] {
+  if (nodes.length < 2) return nodes;
+  const hidden = new Set<Element>();
+  for (const group of Map.groupBy(nodes, (node) => elementPath(node) || node).values()) {
+    if (!versionGroup(group)) continue;
+    for (const node of group.slice(1)) hidden.add(node);
+  }
+  return nodes.filter((node) => !hidden.has(node));
+}
+
 export function statuteSnapshot(doc: Element) {
   const uri = expressionUri(doc);
   const body = first(doc, 'body');
@@ -99,14 +150,10 @@ export function statuteSnapshot(doc: Element) {
   return { doc, uri, label: statuteLabel(uri), paths, chapters, sections };
 }
 
-function parentElement(node: Element): Element | undefined {
-  return node.parentNode?.nodeType === 1 ? (node.parentNode as Element) : undefined;
-}
-
 function controllingVersion(node: Element): ReturnType<typeof ownVersion> {
   const version = ownVersion(node);
   if (version.label) return version;
-  const parent = parentElement(node);
+  const parent = node.parentElement;
   return parent && (structural.has(parent.localName) || fragments.has(parent.localName))
     ? controllingVersion(parent)
     : version;
@@ -136,25 +183,27 @@ function independentlyDatedParts(node: Element): Element[] {
 }
 
 function equivalentParent(node: Element, other: Element): boolean {
-  const parent = parentElement(node);
-  const otherParent = parentElement(other);
+  const parent = node.parentElement;
+  const otherParent = other.parentElement;
   return (
     parent?.localName === otherParent?.localName &&
     (parent && elementPath(parent)) === (otherParent && elementPath(otherParent))
   );
 }
 
-function previousNode(snapshot: Snapshot, node: Element): Element | undefined {
+function previousNode(snapshot: Snapshot, node: Element, branch?: string): Element | undefined {
   const path = elementPath(node);
   if (path) {
-    const matches = snapshot.paths.get(path);
+    const matches = snapshot.paths
+      .get(path)
+      ?.filter((candidate) => !branch || controllingVersion(candidate).label === branch);
     const candidate = matches?.length === 1 ? matches[0] : undefined;
     return candidate && candidate.localName === node.localName && equivalentParent(node, candidate)
       ? candidate
       : undefined;
   }
-  const parent = parentElement(node);
-  const oldParent = parent && previousNode(snapshot, parent);
+  const parent = node.parentElement;
+  const oldParent = parent && previousNode(snapshot, parent, branch);
   if (!parent || !oldParent || !node.localName) return undefined;
   const siblings = children(parent, node.localName);
   const older = children(oldParent, node.localName);
@@ -162,8 +211,23 @@ function previousNode(snapshot: Snapshot, node: Element): Element | undefined {
 }
 
 function sameWording(node: Element, candidate: Element, expression: string): boolean {
-  // Use the same expression URI on both sides to compare wording instead of rewritten links.
-  return markdown(node, expression) === markdown(candidate, expression);
+  function sameStructure(left: Element, right: Element): boolean {
+    if (left.localName !== right.localName) return false;
+    const leftChildren = children(left);
+    const rightChildren = children(right);
+    return (
+      leftChildren.length === rightChildren.length &&
+      leftChildren.every((child, index) => {
+        const other = rightChildren[index];
+        return other !== undefined && sameStructure(child, other);
+      })
+    );
+  }
+  // Link destinations can change through an editorial migration without changing legal wording.
+  return (
+    sameStructure(node, candidate) &&
+    markdown(node, expression, true) === markdown(candidate, expression, true)
+  );
 }
 
 /** A single request shares its parsed predecessors between all selected paths. */
@@ -172,13 +236,34 @@ export function statuteHistory(
   labels: readonly string[],
   asof: string | undefined,
   signal: AbortSignal,
+  finnishTitle?: string,
 ) {
   const amendments = amendmentRows(latest.doc);
   const basics = statuteBasics(latest.doc);
   const [, year, number, language] = /\/(\d{4})\/([^/]+)\/(fin|swe)@/.exec(latest.uri) ?? [];
   const expressionPrefix = latest.uri.slice(0, latest.uri.lastIndexOf('@') + 1);
   const cache = new Map<string, Promise<Snapshot | undefined>>();
+  const enactedScopes = new Map<string, Promise<ReadonlySet<string> | undefined>>();
+  let scopeDeadline: AbortSignal | undefined;
   if (latest.label) cache.set(latest.label, Promise.resolve(latest));
+
+  function amendmentScope(uri: string) {
+    let scope = enactedScopes.get(uri);
+    if (!scope && enactedScopes.size < 6) {
+      scopeDeadline ??= AbortSignal.timeout(6_000);
+      const deadline = scopeDeadline;
+      scope = getDocument(`${uri}/fin@`, AbortSignal.any([signal, deadline]))
+        .then((doc) => doc && enactedChapterScope(doc, finnishTitle))
+        .catch((error: unknown): undefined => {
+          signal.throwIfAborted();
+          // Only a validated enactment can disprove overlap. Retain conflicting_effect on source failures.
+          if (deadline.aborted || error instanceof McpError) return;
+          throw error;
+        });
+      enactedScopes.set(uri, scope);
+    }
+    return scope;
+  }
 
   function fetchVersion(label: string): Promise<Snapshot | undefined> {
     let cached = cache.get(label);
@@ -225,7 +310,8 @@ export function statuteHistory(
   }
 
   const firstLabel = labels[0];
-  const firstStart = firstLabel ? cite(latest, 'body', firstLabel).effective_from : undefined;
+  const firstEvidence = firstLabel ? cite(latest, 'body', firstLabel) : undefined;
+  const firstStart = firstEvidence?.effective_from;
 
   async function checkUnmarked(
     snapshot: Snapshot,
@@ -234,6 +320,7 @@ export function statuteHistory(
     asof: string,
     version: ReturnType<typeof ownVersion>,
     parts: Element[],
+    branch?: string,
   ): Promise<{ reason: Issue['reason']; evidence: Evidence[] } | undefined> {
     if (
       ownVersion(node).label ||
@@ -250,7 +337,7 @@ export function statuteHistory(
     );
     if (!olderLabel && !beforeFloor && (!snapshotEffect || asof >= snapshotEffect)) return;
     const older = olderLabel ? await fetchVersion(olderLabel) : undefined;
-    const candidate = older && previousNode(older, node);
+    const candidate = older && previousNode(older, node, branch);
     const earlierEvidence =
       candidate && older ? cite(older, path, controllingVersion(candidate).label) : undefined;
     if (
@@ -261,7 +348,12 @@ export function statuteHistory(
     ) {
       return undefined;
     }
-    if (!candidate) return { reason: 'missing_predecessor', evidence: [] };
+    if (!candidate) {
+      // In an explicit version family, the selected source branch supplies its own fragments.
+      const start = branch && cite(snapshot, path, branch).effective_from;
+      if (start && asof >= start && !beforeFloor) return undefined;
+      return { reason: 'missing_predecessor', evidence: [] };
+    }
     if (!sameWording(node, candidate, snapshot.uri)) {
       return { reason: 'missing_commencement', evidence: earlierEvidence ? [earlierEvidence] : [] };
     }
@@ -291,11 +383,76 @@ export function statuteHistory(
     return { wording, source: snapshot };
   }
 
+  async function resolveVersions(
+    snapshot: Snapshot,
+    group: NonNullable<ReturnType<typeof versionGroup>>,
+    path: string,
+    overlay?: Overlay,
+  ): Promise<Resolution> {
+    const candidates = group.map(({ node, label }) => ({
+      node,
+      label,
+      evidence: cite(snapshot, path, label),
+      row: amendments.get(label),
+    }));
+    const first = candidates[0];
+    if (!first) throw new Error('A version group requires at least two candidates.');
+    const variants = (matches: typeof candidates) =>
+      matches.map(({ label, evidence, node }) => ({
+        label,
+        effective_from: evidence.effective_from,
+        wording: markdown(node, snapshot.uri),
+      }));
+    const snapshotResult = () => ({
+      snapshot,
+      node: first.node,
+      state: 'snapshot' as const,
+      evidence: candidates.map(({ evidence }) => evidence),
+      snapshot_variants: variants(candidates),
+      issues: [],
+    });
+    if (!asof) {
+      const result = snapshotResult();
+      return {
+        ...result,
+        text: result.snapshot_variants.map(({ wording }) => wording).join('\n\n'),
+      };
+    }
+    const ordered = candidates.toSorted((a, b) => a.label.localeCompare(b.label));
+    const known = ordered.every(({ evidence, row }, index) => {
+      const previous = ordered[index - 1]?.evidence.effective_from;
+      return (
+        evidence.effective_from &&
+        (!previous || previous < evidence.effective_from) &&
+        (!row?.scoped || row.scoped_dates) &&
+        (row?.starts.length ?? 0) <= 1 &&
+        (row?.ends.length ?? 0) <= 1
+      );
+    });
+    if (!known)
+      return { ...snapshotResult(), issues: [{ path, reason: 'ambiguous_element_identity' }] };
+    // A newer sibling supersedes an older one when both adoption and commencement order agree.
+    const selected = ordered.findLast(
+      ({ evidence }) => evidence.effective_from && evidence.effective_from <= asof,
+    );
+    const pending = candidates.filter(
+      ({ evidence }) => evidence.effective_from && evidence.effective_from > asof,
+    );
+    const chosen = selected ?? ordered[0] ?? first;
+    const resolved = await resolve(snapshot, chosen.node, path, overlay, true, chosen.label);
+    return {
+      ...resolved,
+      snapshot_variants: pending.length ? variants(pending) : undefined,
+    };
+  }
+
   async function resolve(
     snapshot: Snapshot,
     node: Element,
     path = elementPath(node) ?? node.nodeName,
     overlay?: Overlay,
+    selectedVariant = false,
+    branch?: string,
   ): Promise<Resolution> {
     const replaced = overlay?.wording.get(path);
     if (
@@ -327,9 +484,16 @@ export function statuteHistory(
       issues: [{ path, reason }],
       state: 'snapshot',
     });
-    const parts = independentlyDatedParts(node);
+    const originalParts = independentlyDatedParts(node);
+    const parts = logicalSiblings(originalParts);
+    const indexed = snapshot.paths.get(path) ?? [];
+    const siblings = indexed.filter((candidate) => candidate.parentElement === node.parentElement);
+    if (!selectedVariant) {
+      const group = versionGroup(siblings);
+      if (group) return resolveVersions(snapshot, group, path, overlay);
+    }
 
-    if (version.conflict || (snapshot.paths.get(path)?.length ?? 0) > 1)
+    if (version.conflict || (!selectedVariant && (branch ? siblings : indexed).length > 1))
       return issue('ambiguous_element_identity');
     if (asof) {
       if (basics.effective_from && asof < basics.effective_from)
@@ -345,7 +509,15 @@ export function statuteHistory(
       if (!evidence.effective_from) return issue('missing_commencement');
       const unmarked = overlay
         ? undefined
-        : await checkUnmarked(snapshot, node, path, asof, version, parts);
+        : await checkUnmarked(
+            snapshot,
+            node,
+            path,
+            asof,
+            version,
+            parts,
+            branch === version.label ? branch : undefined,
+          );
       if (unmarked) return issue(unmarked.reason, unmarked.evidence);
       if (evidence.effective_to && asof > evidence.effective_to) {
         const previousLabel = labels.findLast((label) =>
@@ -404,7 +576,7 @@ export function statuteHistory(
           };
         }
         if (candidates?.length) return { ...issue('ambiguous_element_identity'), state: 'future' };
-        const parent = parentElement(node);
+        const parent = node.parentElement;
         const parentPath = parent && elementPath(parent);
         const parentCorresponds = parentPath
           ? older.paths.get(parentPath)?.length === 1
@@ -423,9 +595,14 @@ export function statuteHistory(
                 evidence.effective_from && start > evidence.effective_from && start <= asof,
             ),
         );
-        for (const [label] of competing) {
+        for (const [label, amendment] of competing) {
           const candidate = labels.includes(label) ? await fetchVersion(label) : undefined;
           if (!candidate) {
+            const chapter = /(?:^|__)chp_([^_/]+)/u.exec(path)?.[1];
+            if (chapter && !labels.includes(label)) {
+              const scope = await amendmentScope(amendment.uri);
+              if (scope && !scope.has(chapter)) continue;
+            }
             const recorded = cite(snapshot, path, label);
             return issue('conflicting_effect', [
               {
@@ -461,6 +638,8 @@ export function statuteHistory(
           part,
           elementPath(part) ?? `${path}/${part.localName}[${index + 1}]`,
           overlay,
+          false,
+          branch,
         ),
       ),
     );
@@ -476,14 +655,16 @@ export function statuteHistory(
           issueList.some(({ path: issuePath }) => issuePath === item.path),
       );
     const selectedHeading = resolved.find((part) => part.node.localName === 'heading');
-    const altered = resolved.some(
-      (part, index) =>
-        part.state === 'future' ||
-        part.state === 'absent' ||
-        part.node !== parts[index] ||
-        part.issues.length > 0 ||
-        part.text !== markdown(part.node, snapshot.uri),
-    );
+    const altered =
+      parts.length !== originalParts.length ||
+      resolved.some(
+        (part, index) =>
+          part.state === 'future' ||
+          part.state === 'absent' ||
+          part.node !== parts[index] ||
+          part.issues.length > 0 ||
+          part.text !== markdown(part.node, snapshot.uri),
+      );
     return {
       ...base,
       heading: selectedHeading
@@ -497,9 +678,20 @@ export function statuteHistory(
   }
 
   return {
-    resolve: (node: Element, snapshot = latest) => resolve(snapshot, node),
+    resolve(node: Element, snapshot = latest, branch?: string) {
+      const path = elementPath(node);
+      const matches = path && snapshot.paths.get(path);
+      const group = matches && versionGroup(matches);
+      return !branch && group
+        ? resolveVersions(snapshot, group, path)
+        : resolve(snapshot, node, path, undefined, false, branch);
+    },
+    resolveGroup: (group: NonNullable<ReturnType<typeof versionGroup>>, snapshot: Snapshot) => {
+      const node = group[0]?.node;
+      if (!node) throw new Error('A version group requires at least two candidates.');
+      return resolveVersions(snapshot, group, elementPath(node) ?? node.nodeName);
+    },
     async validateFloor() {
-      const firstEvidence = firstLabel ? cite(latest, 'body', firstLabel) : undefined;
       if (
         !asof ||
         !firstLabel ||
@@ -523,6 +715,7 @@ export function statuteHistory(
         throw validationError(
           'The requested date precedes the earliest served wording for this statute.',
           {
+            reason: 'before_earliest_served_wording',
             first_served_version: firstLabel,
             evidence: { ...firstEvidence, expression_uri: earliest.uri },
           },

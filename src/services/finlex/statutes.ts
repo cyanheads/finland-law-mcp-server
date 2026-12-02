@@ -5,35 +5,33 @@
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
-import { normalizeIdentifier } from './citation-grammar.js';
+import { type Address, normalizeIdentifier, parseAddress } from './citation-grammar.js';
 import { getDocument } from './client.js';
-import { credit as finlexCredit } from './document-metadata.js';
-import { parseAddress, resolveStatute } from './identity.js';
-import { elementPath, statuteHistory, statuteSnapshot } from './statute-history.js';
+import { documentTitle, credit as finlexCredit } from './document-metadata.js';
+import { resolveStatute } from './identity.js';
 import {
-  actNumber,
+  type Evidence,
+  elementPath,
+  logicalSiblings,
+  statuteHistory,
+  statuteSnapshot,
+  versionGroup,
+} from './statute-history.js';
+import {
   amendmentRows,
   commencementBlocks,
   helsinkiToday,
   originalReference,
-  sourceLinks,
   statuteBasics,
   statuteCatalog,
   statuteHasText,
   statuteLabel,
   statuteReferences,
-  statuteTitle,
   statuteWork,
 } from './statute-metadata.js';
 import type { Language, StatuteCollection } from './vocabulary.js';
 import { attr, children, desc, expressionUri, markdown, plain } from './xml.js';
 
-type Address = {
-  chapter?: string | undefined;
-  section: string;
-  subsection?: number | undefined;
-  item?: number | undefined;
-};
 type Provision = Address | string;
 type Selection = {
   statute: string;
@@ -83,10 +81,16 @@ async function versionCatalog(uri: string, language: Language, signal: AbortSign
 async function select(input: Selection, signal: AbortSignal) {
   const version = input.version?.trim() || undefined;
   const date = input.asof?.trim() || undefined;
-  if ((date && version) || (input.collection === 'as_enacted' && (date || version))) {
+  if (input.collection === 'as_enacted' && (date || version)) {
     throw validationError(
       'Use asof or version with the consolidated collection. Omit both for as_enacted.',
+      { reason: 'asof_with_as_enacted' },
     );
+  }
+  if (date && version) {
+    throw validationError('Use either asof or version for consolidated wording.', {
+      reason: 'conflicting_statute_selectors',
+    });
   }
   const asof =
     input.collection === 'consolidated' && !version ? (date ?? helsinkiToday()) : undefined;
@@ -119,10 +123,16 @@ async function select(input: Selection, signal: AbortSignal) {
       ...selector,
     };
   const snapshot = statuteSnapshot(doc);
-  const title = statuteTitle(doc);
-  const alternate = counterpart && statuteTitle(counterpart);
+  const title = documentTitle(doc);
+  const alternate = counterpart && documentTitle(counterpart);
   const basics = statuteBasics(doc);
-  const history = statuteHistory(snapshot, labels, asof, signal);
+  const history = statuteHistory(
+    snapshot,
+    labels,
+    asof,
+    signal,
+    input.language === 'fin' ? title : alternate,
+  );
   await history.validateFloor();
   return {
     status: 'found' as const,
@@ -207,6 +217,23 @@ function resolveAddress(
   });
 }
 
+/** Index only commencement blocks cited by evidence actually returned to the caller. */
+function evidenceIndex() {
+  const blocks = new Map<string, string>();
+  return {
+    rows(evidence: Evidence[]) {
+      return evidence.map(({ commencement, ...row }) => {
+        if (!commencement || !row.label) return row;
+        blocks.set(row.label, commencement);
+        return { ...row, commencement_label: row.label };
+      });
+    },
+    get blocks() {
+      return blocks.size ? Object.fromEntries(blocks) : undefined;
+    },
+  };
+}
+
 /** Read one or more address selectors from the same source snapshot and history. */
 export async function getProvision(
   input: Selection & { provisions: Provision[] },
@@ -214,59 +241,79 @@ export async function getProvision(
 ) {
   const addresses = input.provisions.map((requested) => {
     const address = typeof requested === 'string' ? parseAddress(requested) : requested;
-    if (!address)
-      throw validationError(
-        'Use a provision address such as 7:3, 7 luku 3 §, or an address object.',
-      );
     return { address, requested };
   });
   const selected = await select(input, signal);
   if (selected.status !== 'found') return selected;
   const { snapshot, identity, history } = selected;
+  const evidence = evidenceIndex();
   const provisions = await Promise.all(
     addresses.map(async ({ address, requested }) => {
+      if (!address) {
+        return {
+          status: 'not_found' as const,
+          requested,
+          reason: 'invalid_provision_address' as const,
+          guidance: 'Use a provision address such as 7:3, 7 luku 3 §, or an address object.',
+        };
+      }
       let matches = resolveAddress(snapshot.sections, address);
       let source = snapshot;
-      if (!matches.length && identity.asof && (address.subsection || address.item)) {
+      let branch: string | undefined;
+      if (matches.length < 2 && identity.asof && (address.subsection || address.item)) {
         const candidates = resolveAddress(snapshot.sections, {
           section: address.section,
           chapter: address.chapter,
         });
-        if (candidates.length === 1 && candidates[0]) {
-          const parent = await history.resolve(candidates[0].node);
-          if (parent.snapshot !== snapshot) {
+        const group = versionGroup(candidates.map(({ node }) => node));
+        const first = candidates[0];
+        if (first && (group || (!matches.length && candidates.length === 1))) {
+          const parent = await history.resolve(first.node);
+          if (parent.snapshot !== snapshot || group) {
             source = parent.snapshot;
             matches = resolveAddress([parent.node], address);
+            branch = group && parent.label;
           }
-          if (!matches.length && parent.issues.length) {
+          if (parent.issues.length && (!matches.length || (group && !parent.label))) {
             return {
               status: 'unresolved' as const,
               requested,
-              evidence: parent.evidence,
+              evidence: evidence.rows(parent.evidence),
               unresolved: parent.issues,
             };
           }
         }
       }
-      if (matches.length > 1)
+      const match = matches[0];
+      if (!match) return { status: 'not_found' as const, requested, guidance: missGuidance };
+      const path = elementPath(match.node);
+      const samePath = path && matches.every(({ node }) => elementPath(node) === path);
+      const versionMatches = samePath && versionGroup(matches.map(({ node }) => node));
+      if (matches.length > 1 && !samePath)
         return {
           status: 'ambiguous' as const,
           requested,
           candidates: matches.map((item) => item.address),
           guidance: 'Choose a chapter or subsection from the candidates.',
         };
-      const match = matches[0];
-      if (!match) return { status: 'not_found' as const, requested, guidance: missGuidance };
-      const resolved = await history.resolve(match.node, source);
+      const resolved = versionMatches
+        ? await history.resolveGroup(versionMatches, source)
+        : await history.resolve(match.node, source, branch);
       const result = {
         requested,
         address: match.address,
         heading: resolved.heading,
-        snapshot_wording: source === snapshot ? markdown(match.node, snapshot.uri) : undefined,
+        snapshot_wording:
+          source === snapshot &&
+          (matches.length === 1 ||
+            (versionMatches && identity.asof && resolved.label && resolved.snapshot === snapshot))
+            ? markdown(versionMatches ? resolved.node : match.node, snapshot.uri)
+            : undefined,
+        snapshot_variants: resolved.snapshot_variants,
         expression_versions: [
           ...new Set(resolved.evidence.flatMap((item) => statuteLabel(item.expression_uri) ?? [])),
         ],
-        evidence: resolved.evidence,
+        evidence: evidence.rows(resolved.evidence),
       };
       if (resolved.state === 'future')
         return {
@@ -295,17 +342,22 @@ export async function getProvision(
       return {
         ...result,
         status: 'found' as const,
-        markdown: resolved.text,
+        markdown: versionMatches && !identity.asof ? undefined : resolved.text,
         in_force_wording: identity.asof ? resolved.text : undefined,
       };
     }),
   );
-  return { status: 'found' as const, ...identity, provisions };
+  return {
+    status: 'found' as const,
+    ...identity,
+    provisions,
+    commencement_blocks: evidence.blocks,
+  };
 }
 
 /** Expose the selected statute's outline, chapter, or published commencement blocks. */
 export async function getStatute(
-  input: Selection & { part?: string | undefined },
+  input: Selection & { part?: string | undefined; include_evidence?: boolean | undefined },
   signal: AbortSignal,
 ) {
   const part = input.part?.trim() || undefined;
@@ -314,7 +366,9 @@ export async function getStatute(
       ? /^(\d+(?:\s*[a-z])?)\s*(?:luku|kap\.?)?$/iu.exec(part)?.[1]
       : undefined;
   if (part && part !== 'entry_into_force' && !chapter) {
-    throw validationError('Select a chapter such as 7 luku or use entry_into_force.');
+    throw validationError('Select a chapter such as 7 luku or use entry_into_force.', {
+      reason: 'invalid_statute_part',
+    });
   }
   const selected = await select(input, signal);
   if (selected.status !== 'found') return selected;
@@ -344,23 +398,29 @@ export async function getStatute(
     });
     return { ...base, status: 'found' as const, commencement: blocks };
   }
+  const evidence = evidenceIndex();
   const summarize = async (node: Element) => {
     const result = await history.resolve(node);
     return {
       heading: result.heading,
       path: elementPath(node),
       state: result.issues.length ? ('unresolved' as const) : result.state,
-      evidence: result.evidence,
+      evidence: chapter || input.include_evidence ? evidence.rows(result.evidence) : undefined,
       unresolved: result.issues,
       wording: chapter ? result.text : undefined,
+      snapshot_variants: chapter
+        ? result.snapshot_variants
+        : result.snapshot_variants?.map(({ label, effective_from }) => ({ label, effective_from })),
     };
   };
   const chapterId = chapter && normalizeIdentifier(chapter);
-  const chosen = chapterId
-    ? snapshot.chapters.filter((node) => numberOf(node, 'chp') === chapterId)
-    : snapshot.chapters;
+  const chosen = logicalSiblings(
+    chapterId
+      ? snapshot.chapters.filter((node) => numberOf(node, 'chp') === chapterId)
+      : snapshot.chapters,
+  );
   const sectionsByChapter = Map.groupBy(
-    snapshot.sections.map((node) => ({ node, address: addressOf(node) })),
+    logicalSiblings(snapshot.sections).map((node) => ({ node, address: addressOf(node) })),
     ({ address }) => address?.chapter,
   );
   const summarizeSection = async ({
@@ -376,10 +436,10 @@ export async function getStatute(
       const [details, sections] = await Promise.all([
         chapter
           ? summarize(node)
-          : Promise.resolve({
+          : {
               heading: plain(children(node, 'heading')[0]) || undefined,
               path: elementPath(node),
-            }),
+            },
         Promise.all((sectionsByChapter.get(number) ?? []).map(summarizeSection)),
       ]);
       return { number, ...details, sections };
@@ -393,13 +453,14 @@ export async function getStatute(
     ...base,
     status,
     chapters: chapterRows,
+    commencement_blocks: evidence.blocks,
     sections,
     guidance:
       status === 'part_not_found'
         ? 'Omit part to read the statute outline and choose an available chapter.'
         : undefined,
     unnumbered_text:
-      !snapshot.chapters.length && !snapshot.sections.length ? sourceLinks(doc).akn : undefined,
+      !snapshot.chapters.length && !snapshot.sections.length ? citations.downloads.akn : undefined,
   };
 }
 
@@ -419,7 +480,9 @@ export async function listAmendments(
   const from = input.effective_from?.trim() || undefined;
   const to = input.effective_to?.trim() || undefined;
   if (from && to && from > to)
-    throw validationError('Set effective_from on or before effective_to.');
+    throw validationError('Set effective_from on or before effective_to.', {
+      reason: 'invalid_effective_date_range',
+    });
   const asof = helsinkiToday();
   const selector = { language: input.language, asof, ...credit };
   const identity = await resolveStatute(input.statute, 'consolidated', input.language, signal);
@@ -439,7 +502,7 @@ export async function listAmendments(
               ? ('expired' as const)
               : ('in_force' as const);
       return {
-        act: row.act || actNumber(label),
+        act: row.act,
         uri: row.uri,
         served_version: labels.includes(label) ? label : undefined,
         effective_from: row.starts,

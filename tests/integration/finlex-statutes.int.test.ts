@@ -110,6 +110,10 @@ describe('Finlex statute contracts', () => {
       { match: `${base}${work}/fin@latest`, respond: snapshot(latest, true) },
       { match: base + latest, respond: snapshot(latest, true) },
       { match: base + previous, respond: snapshot(previous) },
+      {
+        match: `${base}${latest}/main.pdf`,
+        respond: new Response(null, { headers: { 'Content-Type': 'application/pdf' } }),
+      },
       { match: base + original, respond: snapshot(original) },
       { match: /\/99\/swe@/, respond: new Response(null, { status: 404 }) },
       {
@@ -370,6 +374,83 @@ describe('Finlex statute contracts', () => {
     });
   });
 
+  it('keeps the AKN when the selected expression has no PDF', async () => {
+    http.route({
+      match: `${base}${previous}/main.pdf`,
+      respond: new Response(null, { status: 404 }),
+    });
+    const run = await runToolContract(filawGetStatute, { statute, version: '20230001' });
+    expectTextParity(run);
+    expect(filawGetStatute.output.parse(run.structuredContent).downloads).toEqual({
+      akn: `${base}${previous}/main.akn`,
+    });
+  });
+
+  it.each([
+    [200, 'text/html'],
+    [403, 'application/xml'],
+    [422, 'application/json'],
+    [429, 'application/json'],
+    [503, 'application/xml'],
+  ] as const)(
+    'preserves the statute when PDF verification returns %i %s',
+    async (status, contentType) => {
+      http.route({
+        match: `${base}${previous}/main.pdf`,
+        respond: new Response(null, { status, headers: { 'Content-Type': contentType } }),
+      });
+      const result = await runToolContract(filawGetStatute, { statute, version: '20230001' });
+      expectTextParity(result);
+      expect(result.structuredContent).toMatchObject({
+        status: 'found',
+        downloads: {
+          akn: `${base}${previous}/main.akn`,
+          pdf_notice: expect.stringContaining('could not be confirmed'),
+        },
+      });
+      expect(filawGetStatute.output.parse(result.structuredContent).downloads?.pdf).toBeUndefined();
+    },
+  );
+
+  it('omits outline evidence by default and indexes repeated commencement text in detailed reads', async () => {
+    const input = { statute, version: '20240010' };
+    const compact = await runToolContract(filawGetStatute, input);
+    const detailed = await runToolContract(filawGetStatute, { ...input, include_evidence: true });
+    const provisions = await runToolContract(filawGetProvision, {
+      ...input,
+      provisions: ['7:5', '7:9'],
+    });
+    for (const response of [compact, detailed, provisions]) expectTextParity(response);
+    const rows = filawGetStatute.output.parse(compact.structuredContent).chapters?.[0]?.sections;
+    expect(rows?.map((row) => row.path)).toContain('chp_7__sec_5');
+    expect(rows?.every((row) => row.evidence === undefined)).toBe(true);
+    expect(detailed.structuredContent).toMatchObject({
+      commencement_blocks: { '20240010': expect.stringContaining('Tämä laki tulee voimaan') },
+      chapters: expect.arrayContaining([
+        expect.objectContaining({
+          sections: expect.arrayContaining([
+            expect.objectContaining({
+              path: 'chp_7__sec_5',
+              evidence: [expect.objectContaining({ commencement_label: '20240010' })],
+            }),
+          ]),
+        }),
+      ]),
+    });
+    expect(provisions.structuredContent).toMatchObject({
+      commencement_blocks: { '20240010': expect.stringContaining('Aiempiin hakemuksiin') },
+      provisions: ['7:5', '7:9'].map((requested) =>
+        expect.objectContaining({
+          requested,
+          evidence: [expect.objectContaining({ commencement_label: '20240010' })],
+        }),
+      ),
+    });
+    expect(
+      JSON.stringify(provisions.structuredContent).match(/Aiempiin hakemuksiin/g),
+    ).toHaveLength(1);
+  });
+
   it('returns recovery guidance for an unknown chapter', async () => {
     const run = await runToolContract(filawGetStatute, {
       statute,
@@ -454,26 +535,24 @@ describe('Finlex statute contracts', () => {
     expect(noMatch.structuredContent).toMatchObject({ total: 0, rows: [] });
   });
 
-  it('accepts ten provision addresses and rejects invalid selections on both surfaces', async () => {
+  it('defers excess provision addresses and rejects invalid request-level selections', async () => {
     const capped = await runToolContract(filawGetProvision, {
       statute,
       version: '20230001',
-      provisions: Array(10).fill('7:3a'),
+      provisions: [...Array.from({ length: 10 }, () => '7:3a'), 'invalid selector'],
     });
     expectTextParity(capped);
     expect(filawGetProvision.output.parse(capped.structuredContent).provisions).toHaveLength(10);
+    expect(capped.structuredContent).toMatchObject({ deferred: ['invalid selector'] });
     const callsBeforeInvalid = http.calls.length;
-    for (const provisions of [[], Array(11).fill('7:3a')]) {
-      const invalid = await runToolContract(filawGetProvision, { statute, provisions });
-      expect(invalid.isError).toBe(true);
-      expect(invalid.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.InvalidParams },
-      });
-      expect(JSON.stringify(invalid.content)).toContain('provisions');
-    }
+    const empty = await runToolContract(filawGetProvision, { statute, provisions: [] });
+    expect(empty.isError).toBe(true);
+    expect(empty.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams },
+    });
+    expect(JSON.stringify(empty.content)).toContain('provisions');
     for (const invalid of [
       await runToolContract(filawGetStatute, { statute, version: '20230001', asof: date }),
-      await runToolContract(filawGetProvision, { statute, provisions: ['invalid selector'] }),
       await runToolContract(filawListAmendments, {
         statute,
         effective_from: date,
@@ -485,7 +564,7 @@ describe('Finlex statute contracts', () => {
         error: { code: JsonRpcErrorCode.ValidationError },
       });
       expect(JSON.stringify(invalid.content)).toMatch(
-        /Use asof or version|Use a provision address|Set effective_from/,
+        /Use either asof or version|Set effective_from/,
       );
     }
     expect(http.calls).toHaveLength(callsBeforeInvalid);

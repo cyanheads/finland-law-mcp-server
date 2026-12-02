@@ -1,8 +1,25 @@
-/** Finlex collection slugs and shared citation vocabulary. */
+/**
+ * @fileoverview Finlex collection slugs and shared citation vocabulary.
+ * @module services/finlex/vocabulary
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
 
 /** Original languages available to the retrieval tools. */
 export const languages = ['fin', 'swe'] as const;
 export type Language = (typeof languages)[number];
+
+/** Request language. A blank value, as form clients send for an unset choice, defaults to Finnish. */
+export const inputLanguage = z
+  .union([
+    z
+      .literal('')
+      .transform(() => 'fin' as const)
+      .describe('Blank defaults to Finnish.'),
+    z.enum(languages).describe('Finlex expression language.'),
+  ])
+  .default('fin')
+  .describe('Finnish fin or Swedish swe.');
 
 /** Map public statute selectors to Finlex act collection slugs. */
 export const statuteSlugs = {
@@ -10,6 +27,16 @@ export const statuteSlugs = {
   as_enacted: 'statute',
 } as const;
 export type StatuteCollection = keyof typeof statuteSlugs;
+
+export const decisionCourts = ['KKO', 'KHO', 'TT', 'MAO'] as const;
+export type DecisionCourt = (typeof decisionCourts)[number];
+export const decisionTypes = [
+  'precedent',
+  'other_decision',
+  'summary_archive',
+  'decision',
+] as const;
+export type DecisionType = (typeof decisionTypes)[number];
 
 /** Decision types with a served collection for each supported court. */
 export const decisionSlugs = {
@@ -22,7 +49,20 @@ export const decisionSlugs = {
     other_decision: 'supreme-administrative-court-other-decision',
     summary_archive: 'supreme-administrative-court-decision-summary',
   },
-} as const;
+  TT: { decision: 'labour-court-decision' },
+  MAO: { decision: 'market-court-decision' },
+} as const satisfies Record<DecisionCourt, Partial<Record<DecisionType, string>>>;
+
+/** Resolve an omitted collection to the court's primary collection. */
+export function decisionType(court: DecisionCourt): DecisionType {
+  return court === 'KKO' || court === 'KHO' ? 'precedent' : 'decision';
+}
+
+/** Return a route only for a collection published by the selected court. */
+export function decisionSlug(court: DecisionCourt, type: DecisionType): string | undefined {
+  const collections: Partial<Record<DecisionType, string>> = decisionSlugs[court];
+  return collections[type];
+}
 
 /** Government proposal and foreign-language translation collection slugs. */
 export const proposalSlug = 'government-proposal';
@@ -32,6 +72,8 @@ export const translationSlug = 'statute-foreign-language-translation';
 export const statuteTypes = [
   { slug: 'act', label: 'Laki' },
   { slug: 'decree', label: 'Asetus' },
+  { slug: 'decision', label: 'Päätös' },
+  { slug: 'announcement', label: 'Ilmoitus' },
 ] as const;
 
 /** Known Statute Book categories recorded in Finlex metadata. */

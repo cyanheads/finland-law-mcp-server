@@ -1,16 +1,32 @@
-/** Resolve written citations to exact Finlex expression identities. */
+/**
+ * @fileoverview Resolve written citations to exact Finlex expression identities.
+ * @module mcp-server/tools/definitions/filaw-lookup-citation
+ */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
+  isDecisionCitation,
   parseDecisionCitation,
   parseProposalCitation,
   parseStatuteCitation,
 } from '../../../services/finlex/citation-grammar.js';
 import { getDocument } from '../../../services/finlex/client.js';
-import { credit, decisionSummary } from '../../../services/finlex/document-metadata.js';
-import { documentTitle, resolveStatute } from '../../../services/finlex/identity.js';
-import { decisionSlugs, languages, proposalSlug } from '../../../services/finlex/vocabulary.js';
+import {
+  credit,
+  decisionSummary,
+  documentTitle,
+} from '../../../services/finlex/document-metadata.js';
+import { resolveStatute } from '../../../services/finlex/identity.js';
+import {
+  decisionSlug,
+  inputLanguage,
+  type Language,
+  languages,
+  proposalSlug,
+} from '../../../services/finlex/vocabulary.js';
 import { expressionUri } from '../../../services/finlex/xml.js';
+import { readBatch } from './read-batch.js';
 
 const result = z
   .discriminatedUnion('status', [
@@ -93,7 +109,7 @@ const statuteGuidance = 'Use filaw_search_statutes with Finnish or Swedish title
 
 async function lookup(
   citation: string,
-  language: (typeof languages)[number],
+  language: Language,
   signal: AbortSignal,
 ): Promise<z.infer<typeof result>> {
   const text = citation.trim();
@@ -101,21 +117,22 @@ async function lookup(
     ({ citation, status: 'not_found', found: false, stage, guidance }) as const;
   const otherLanguage = language === 'fin' ? 'swe' : 'fin';
 
-  if (/^(?:ECLI|KKO|KHO)(?=[:\s]|$)/i.test(text)) {
+  if (isDecisionCitation(text)) {
     const id = parseDecisionCitation(text);
-    if (!id) return miss('parse', decisionGuidance);
-    const path = `/akn/fi/doc/${decisionSlugs[id.court].precedent}/${id.year}/${id.number}/${language}@`;
+    const slug = id && decisionSlug(id.court, id.type);
+    if (!id || !slug) return miss('parse', decisionGuidance);
+    const path = `/akn/fi/doc/${slug}/${id.year}/${id.number}/${language}@`;
     const doc = await getDocument(path, signal);
     if (!doc)
       return miss('lookup', `${decisionGuidance} You can also try language ${otherLanguage}.`);
-    const { ecli, uri } = decisionSummary(doc);
+    const { ecli, uri, number } = decisionSummary(doc);
     if (id.ecli && ecli && ecli.toUpperCase() !== id.ecli) return miss('lookup', decisionGuidance);
     const title = documentTitle(doc);
     return {
       citation,
       status: 'found',
       type: 'decision',
-      number: `${id.court}:${id.year}:${id.number}`,
+      number: id.type === 'precedent' ? `${id.court}:${id.year}:${id.number}` : number,
       uri,
       ...(title && { title }),
       ...(ecli && { ecli }),
@@ -169,29 +186,61 @@ async function lookup(
 export const lookupCitationTool = tool('filaw_lookup_citation', {
   title: 'Resolve Finlex Citations',
   description:
-    'Resolve statutes, government proposals, and KKO or KHO precedents by citation. Use a statute number, exact title, or supported abbreviation, with an optional provision address. SK selects the Statute Book text. HE, court numbers, and ECLIs identify proposals and decisions.',
+    'Resolve statutes, government proposals, and KKO, KHO, TT or MAO decisions by citation. Use a statute number, exact title, or supported abbreviation, with an optional provision address. SK selects the Statute Book text. HE, court numbers, and ECLIs identify proposals and decisions.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     citations: z
       .array(z.string())
       .min(1)
-      .max(25)
       .describe(
-        'Written citations, for example 55/2001, SK 55/2001, TSL 7:3, HE 157/2000, or ECLI:FI:KKO:2024:12.',
+        'Written citations such as 55/2001, SK 55/2001, TSL 7:3, HE 157/2000, or ECLI:FI:KKO:2024:12. Processes the first 25 and returns the rest in deferred.',
       ),
-    language: z
-      .enum(languages)
-      .default('fin')
-      .describe('Finnish (fin) or Swedish (swe) source expression.'),
+    language: inputLanguage.describe('Finnish (fin) or Swedish (swe) source expression.'),
   }),
   output: z.object({
-    results: z.array(result).describe('One resolution per input citation in the supplied order.'),
+    results: z.array(result).describe('One resolution per processed citation in request order.'),
+    deferred: z.array(z.string()).optional().describe('Unprocessed citations for the next call.'),
+    notices: z
+      .array(z.string())
+      .optional()
+      .describe('Applied batch limit when citations are deferred.'),
     source: z.string().describe('Source and licensing attribution.'),
   }),
+  errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+  ],
   async handler(input, ctx) {
+    const { selected, continuation } = readBatch(input.citations, 25);
     const unique = new Map<string, Promise<z.infer<typeof result>>>();
     const results = await Promise.all(
-      input.citations.map((citation) => {
+      selected.map((citation) => {
         const active = unique.get(citation);
         if (active) return active;
         const pending = lookup(citation, input.language, ctx.signal);
@@ -202,6 +251,7 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
     return {
       results,
       source: credit,
+      ...continuation,
     };
   },
 });

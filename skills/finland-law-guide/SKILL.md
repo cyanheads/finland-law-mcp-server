@@ -1,0 +1,23 @@
+---
+name: finland-law-guide
+description: Trace Finnish law in force on a date, follow amendments to preparatory works, and recover from ambiguous citations or empty Finlex searches. Use with filaw_* when a result depends on the right provision, expression, or collection.
+license: Apache-2.0
+metadata:
+  author: "cyanheads"
+  version: "1.0"
+---
+
+## Identifiers
+
+- `filaw_lookup_citation` returns `provision_input` for a resolved statute citation with a provision address. Pass it to `filaw_get_provision` and supply the date relevant to the question for a consolidated read. The lookup confirms the document identity. Check the provision result to establish whether the address exists on that date. For an ambiguous legacy statute number, identify the intended act from `candidates` and retain the suffix in its canonical `number`.
+- If a section number identifies multiple provisions, take the intended chapter and section from the `filaw_get_provision` candidates or from the section `address` in `filaw_get_statute`. Use the same date or snapshot and language when comparing with the outline.
+- For an exact consolidated snapshot, use a label returned by `filaw_get_statute` (such as `expression_version` or `latest_version`) or `filaw_list_amendments` (`rows[].served_version`). Keep it tied to the statute and language that supplied it.
+
+## Gates
+
+- Before stating what a provision said on a date, check its individual status in `filaw_get_provision`. On a dated read, `in_force_wording` establishes the earlier text for a future change when available. If a path is `unresolved`, report `proven_wording` separately and carry the affected paths and reasons. Treat `snapshot_wording` and `snapshot_variants` as source observations. Use each path's `evidence`, and follow `commencement_label` into `commencement_blocks` when present. Read the published transition before applying a date to the provision. Amendment rows describe recorded dates and status today, so use the provision evidence for the requested date.
+- Before reporting a record absent, check the requested language, the collection, and the source's coverage in `filaw_list_reference`. Finlex Open Data searches metadata, including titles and exact keyword labels. For an empty decision search, take a keyword from `filaw_get_decision` on a related case. Narrow the year range for recent cases because search pages start with the oldest. Continue a search with `next_cursor` and the same filters. A historical summary or PDF-only proposal may establish a published record even when selectable full text is unavailable.
+
+## Workflows
+
+To trace legislative history, match the provision evidence's `act` to `rows[].act` in `filaw_list_amendments`. Use that row's `preparatory_works` for the amendment or `filaw_get_statute`'s `preparatory_works` for the original act. Take the HE number to `filaw_get_government_proposal`. Reuse an outline's heading `selector` with the same proposal expression and language.

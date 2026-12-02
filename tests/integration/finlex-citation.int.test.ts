@@ -8,7 +8,7 @@ import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing
 import { describe, expect, it } from 'vitest';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/filaw-lookup-citation.tool.js';
-import { parseAddress } from '@/services/finlex/citation-grammar.js';
+import { parseAddress, parseDecisionCitation } from '@/services/finlex/citation-grammar.js';
 
 const base = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const statuteRoot = '/akn/fi/act/statute-consolidated';
@@ -34,6 +34,53 @@ function expression(uri: string, title?: string, ecli?: string): Response {
 }
 
 describe('Finlex reference and citation contracts', () => {
+  it.each([
+    ['KKO:1930-II-255', 'KKO', 'precedent', '1930', 'II-255'],
+    ['KKO:1981-II-81', 'KKO', 'precedent', '1981', 'II-81'],
+    ['KKO:1986-II-6', 'KKO', 'precedent', '1986', 'II-6'],
+    ['KHO 1960 I 2', 'KHO', 'precedent', '1960', 'I-2'],
+    ['KHO:1950-II-367', 'KHO', 'precedent', '1950', 'II-367'],
+    ['KHO:1985-A-II-80', 'KHO', 'precedent', '1985', 'A-II-80'],
+    ['KHO:1995-A-1', 'KHO', 'precedent', '1995', 'A-1'],
+    ['KKO 16/2024', 'KKO', 'other_decision', '2024', '16'],
+    ['KHO 1.10.1946/2489', 'KHO', 'summary_archive', '1946', '2489'],
+    ['TT 2025:1', 'TT', 'decision', '2025', '1'],
+    ['MAO:1/2025', 'MAO', 'decision', '2025', '1'],
+  ])('parses the published decision number %s', (citation, court, type, year, number) => {
+    expect(parseDecisionCitation(citation)).toEqual({ court, type, year, number });
+  });
+
+  it('routes written archive and newer court citations to the published collection', async () => {
+    const selections = [
+      ['KHO 1.10.1946/2489', 'supreme-administrative-court-decision-summary/1946/2489'],
+      ['TT 2025:1', 'labour-court-decision/2025/1'],
+      ['MAO:1/2025', 'market-court-decision/2025/1'],
+    ] as const;
+    const http = createFetchMock(
+      selections.map(([, route]) => ({
+        match: `${base}/akn/fi/doc/${route}/fin@`,
+        respond: expression(`/akn/fi/judgment/${route}/fin@`),
+      })),
+    );
+    http.install();
+    try {
+      const citations = selections.map(([citation]) => citation);
+      const run = await runToolContract(lookupCitationTool, { citations });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        results: selections.map(([citation, route]) => ({
+          citation,
+          status: 'found',
+          type: 'decision',
+          uri: `/akn/fi/judgment/${route}/fin@`,
+        })),
+      });
+      expect(http.calls).toHaveLength(3);
+    } finally {
+      http.restore();
+    }
+  });
+
   it('publishes usable examples and licensing without opening a network connection', async () => {
     const http = createFetchMock([]);
     http.install();
@@ -47,6 +94,18 @@ describe('Finlex reference and citation contracts', () => {
         family: 'doc',
         slug: 'supreme-administrative-court-decision-summary',
         court: 'KHO',
+      });
+      expect(data.collections).toContainEqual({
+        selector: 'decision',
+        family: 'doc',
+        slug: 'labour-court-decision',
+        court: 'TT',
+      });
+      expect(data.collections).toContainEqual({
+        selector: 'decision',
+        family: 'doc',
+        slug: 'market-court-decision',
+        court: 'MAO',
       });
       expect(data.provision_grammar.examples.map(parseAddress)).toEqual([
         { chapter: '21', section: '1' },
@@ -78,7 +137,7 @@ describe('Finlex reference and citation contracts', () => {
       'KKO 1975 I 1',
       'ECLI:FI:KHO:2024:100',
       'HE 157/2000',
-      'KKO 1980 I 1',
+      'KKO 1987 I 1',
       'HE 1/2000',
       'KKO 1975 I 1',
     ];
@@ -227,19 +286,19 @@ describe('Finlex reference and citation contracts', () => {
     },
   );
 
-  it('accepts 25 citations and rejects empty and oversized batches on both surfaces', async () => {
+  it('defers citations past the batch limit and rejects empty batches', async () => {
     const run = await runToolContract(lookupCitationTool, {
-      citations: Array(25).fill('HE 1-2/2000'),
+      citations: [...Array.from({ length: 25 }, () => 'HE 1-2/2000'), 'HE 1/2000'],
     });
+    expectTextParity(run);
     expect(lookupCitationTool.output.parse(run.structuredContent).results).toHaveLength(25);
+    expect(run.structuredContent).toMatchObject({ deferred: ['HE 1/2000'] });
     expect(JSON.stringify(run.content)).toContain('filaw_search_government_proposals');
-    for (const citations of [[], Array(26).fill('HE 1-2/2000')]) {
-      const invalid = await runToolContract(lookupCitationTool, { citations });
-      expect(invalid.isError).toBe(true);
-      expect(invalid.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.InvalidParams },
-      });
-      expect(JSON.stringify(invalid.content)).toContain('citations');
-    }
+    const empty = await runToolContract(lookupCitationTool, { citations: [] });
+    expect(empty.isError).toBe(true);
+    expect(empty.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams },
+    });
+    expect(JSON.stringify(empty.content)).toContain('citations');
   });
 });

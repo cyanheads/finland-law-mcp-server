@@ -4,7 +4,7 @@
  */
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { DOMParser, type Element, type Node, onWarningStopParsing } from '@xmldom/xmldom';
-import { finlexApiBase } from './routes.js';
+import { documentUrl } from './routes.js';
 
 const finlexNamespace = 'http://data.finlex.fi/schema/finlex';
 const aknNamespace = 'http://docs.oasis-open.org/legaldocml/ns/akn/3.0';
@@ -93,13 +93,12 @@ export function expressionUri(node: Element): string {
 
 /** Resolve AKN references and media without following links in source documents. */
 export function sourceLink(href: string, expression: string): string | undefined {
-  const route = (path: string) => path.replace('/akn/fi/judgment/', '/akn/fi/doc/');
   let url: URL;
   try {
-    if (href.startsWith('/akn/fi/')) url = new URL(finlexApiBase + route(href));
+    if (href.startsWith('/akn/fi/')) url = documentUrl(href);
     else {
-      const base = finlexApiBase + route(expression);
-      url = new URL(href, href.startsWith('#') ? base : base + '/');
+      const base = documentUrl(expression).href;
+      url = new URL(href, href.startsWith('#') ? base : `${base}/`);
     }
   } catch {
     return undefined;
@@ -141,7 +140,11 @@ function literalMarkdown(text: string): string {
 }
 
 /** Preserve mixed-content order, numbered structures, emphasis and source references. */
-export function markdown(node: Element | undefined, expression: string): string {
+export function markdown(
+  node: Element | undefined,
+  expression: string,
+  compareWording = false,
+): string {
   function render(current: Node): string {
     if (!element(current))
       return current.nodeType === 3 || current.nodeType === 4
@@ -157,12 +160,12 @@ export function markdown(node: Element | undefined, expression: string): string 
       const href = attr(current, tag === 'img' ? 'src' : 'href');
       const target = href && sourceLink(href, expression);
       const label = inner || literalMarkdown(attr(current, 'alt') || href || '');
+      if (compareWording && tag !== 'img') return label;
       return target ? `${tag === 'img' ? '!' : ''}[${label}](<${target}>)` : label;
     }
     if (tag === 'subsection') {
-      const parent = current.parentNode;
-      const position =
-        parent && element(parent) ? children(parent, 'subsection').indexOf(current) + 1 : 0;
+      const parent = current.parentElement;
+      const position = parent ? children(parent, 'subsection').indexOf(current) + 1 : 0;
       return `\n\n${position && !children(current, 'num').length ? `(${position}) ` : ''}${inner}\n\n`;
     }
     if (tag === 'heading' || tag === 'num') return `\n\n${inner}\n\n`;

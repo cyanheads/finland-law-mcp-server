@@ -1,17 +1,34 @@
-/** Citation and provision selectors accepted by the Finlex tools. */
+/**
+ * @fileoverview Citation and provision selectors accepted by the Finlex tools.
+ * @module services/finlex/citation-grammar
+ */
 
-import { decisionSlugs, provisionGrammar, type StatuteCollection } from './vocabulary.js';
+import {
+  type DecisionCourt,
+  type DecisionType,
+  decisionCourts,
+  decisionType,
+  provisionGrammar,
+  type StatuteCollection,
+} from './vocabulary.js';
 
 /** A section selector and optional structural scope. */
-export type Address = { chapter?: string; section: string; subsection?: number; item?: number };
+export type Address = {
+  chapter?: string | undefined;
+  section: string;
+  subsection?: number | undefined;
+  item?: number | undefined;
+};
 
 const numberYear = /^(\d+(?:-\d+)?)\/(?!0000)(\d{4})$/;
-const courtNames = Object.keys(decisionSlugs).join('|');
-const ecliPattern = new RegExp(String.raw`^ECLI:FI:(${courtNames}):(?!0000)(\d{4}):(\d+)$`, 'i');
-const courtPattern = new RegExp(
-  String.raw`^(${courtNames})(?:\s*:\s*|\s+)(?!0000)(\d{4})(?:\s*:\s*|\s+)(?:(I{1,3})(?:\s*-\s*|\s+))?(\d+)$`,
+const ecliPattern = /^ECLI:FI:(KKO|KHO):(?!0000)(\d{4}):(\d+)$/;
+const courtPrefix = new RegExp(
+  String.raw`^(${decisionCourts.join('|')})(?:\s*:\s*|\s+|$)(.*)$`,
   'i',
 );
+const yearFirst =
+  /^(?!0000)(\d{4})(?:\s*[:-]\s*|\s+)(?:(?:([A-Z](?:\s*-\s*I{1,3})?|I{1,3})(?:\s*-\s*|\s+)))?(\d+)$/u;
+const archiveIdentifier = /^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/(\d+)$/u;
 /** Shared regex source for a positive chapter or section identifier with an optional suffix. */
 export const provisionIdentifier = String.raw`[1-9]\d*(?:\s*[a-z])?`;
 
@@ -45,10 +62,16 @@ export function parseProposalCitation(input: string): { year: string; number: st
   return id;
 }
 
-/** Parse numeric ECLIs and modern or legacy court precedent numbers. */
+/** Detect a decision citation before falling through to statute title search. */
+export function isDecisionCitation(input: string): boolean {
+  return /^ECLI(?=[:\s]|$)/iu.test(input) || courtPrefix.test(input);
+}
+
+/** Parse published decision numbers and numeric ECLIs into court-specific collection identities. */
 export function parseDecisionCitation(input: string):
   | {
-      court: keyof typeof decisionSlugs;
+      court: DecisionCourt;
+      type: DecisionType;
       year: string;
       number: string;
       ecli?: string;
@@ -58,14 +81,38 @@ export function parseDecisionCitation(input: string):
   const ecli = ecliPattern.exec(citation);
   if (ecli?.[2] && ecli[3]) {
     const court = ecli[1] === 'KKO' ? 'KKO' : 'KHO';
-    return { court, year: ecli[2], number: ecli[3], ecli: citation };
+    return { court, type: 'precedent', year: ecli[2], number: ecli[3], ecli: citation };
   }
-  const match = courtPattern.exec(citation);
-  if (!match?.[2] || !match[4]) return;
-  const court = match[1] === 'KKO' ? 'KKO' : 'KHO';
-  const series = match[3];
-  if (series && (court !== 'KKO' || Number(match[2]) >= 1980)) return;
-  return { court, year: match[2], number: series ? `${series}-${match[4]}` : match[4] };
+  const prefix = courtPrefix.exec(citation);
+  const court = decisionCourts.find((value) => value === prefix?.[1]);
+  const identifier = prefix?.[2];
+  if (!court || !identifier) return;
+  if (court === 'KHO') {
+    const archive = archiveIdentifier.exec(identifier);
+    if (archive?.[1] && archive[2])
+      return { court, type: 'summary_archive', year: archive[1], number: archive[2] };
+  }
+  if (court === 'KKO' || court === 'MAO') {
+    const id = parseNumberYear(identifier);
+    if (id && !id.number.includes('-'))
+      return { court, type: court === 'KKO' ? 'other_decision' : 'decision', ...id };
+  }
+  const match = yearFirst.exec(identifier);
+  if (!match?.[1] || !match[3]) return;
+  const [, year, series, number] = match;
+  if (
+    series &&
+    (court === 'TT' ||
+      court === 'MAO' ||
+      (court === 'KKO' && (Number(year) >= 1987 || !/^I{1,3}$/u.test(series))))
+  )
+    return;
+  return {
+    court,
+    type: decisionType(court),
+    year,
+    number: series ? `${series.replace(/\s+/gu, '')}-${number}` : number,
+  };
 }
 
 /** Parse a compact or written address and normalize section/chapter letter suffixes. */

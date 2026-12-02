@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/finland-law-mcp-server</h1>
-  <p><b>Read Finnish statutes, amendments, court decisions, and government proposals from Finlex via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Search and read Finnish statutes, court decisions, and government proposals from Finlex, resolve citations, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
   <div>10 Tools</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](https://github.com/cyanheads/finland-law-mcp-server/releases) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/finland-law-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/finland-law-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/finland-law-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/finland-law-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/finland-law-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/finland-law-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -23,87 +23,126 @@
 
 ## Overview
 
-Read Finnish and Swedish legal material from Finlex. Search by title or metadata, resolve citations, and follow statutes to amendments, court decisions, and preparatory works. The Statute Book contains the authentic as-enacted wording. Finlex consolidations are informational and can include adopted amendments before they take effect. For wording on a date, request an effective-date read and retain its evidence.
+Finnish legislation, case law, and preparatory works from Finlex Open Data, in Finnish and Swedish. Search statutes, government proposals, and decisions from the Supreme Court (KKO), Supreme Administrative Court (KHO), Labour Court (TT), and Market Court (MAO). Resolve written citations to exact documents. Read a statute as enacted, as consolidated, or as in force on a date, and trace its amendments to their government proposals. Runs as a stdio process or a local Streamable HTTP server.
 
 ### Tools
 
+The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace a provision from its citation to wording in force on a date, its amending act, and the corresponding government proposal. MCP clients can also read `skill://finland-law-guide/SKILL.md`.
+
 | Tool | Description |
 |:---|:---|
-| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, year, or type |
-| `filaw_search_decisions` | Find KKO and KHO decisions by court, collection, exact keyword, or year |
+| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, type, year, or in-force status |
+| `filaw_search_decisions` | Find KKO, KHO, TT, and MAO decisions by court, collection, exact keyword, or year |
 | `filaw_search_government_proposals` | Find government proposals by title or year |
-| `filaw_lookup_citation` | Resolve legal citations and turn provision references into tool inputs |
-| `filaw_get_statute` | Read an outline, a chapter, or commencement text and related sources |
-| `filaw_get_provision` | Read selected provisions as enacted, on a date, or in an adopted snapshot |
-| `filaw_list_amendments` | Trace commencement dates, transitional rules, and preparatory works |
-| `filaw_get_decision` | Read KKO and KHO decisions or selected published sections |
-| `filaw_get_government_proposal` | Read a proposal outline or section, or get the source PDF link |
-| `filaw_list_reference` | Look up citation syntax, collection coverage, and accepted filters |
+| `filaw_lookup_citation` | Resolve statute, government proposal, and court decision citations, with cited provisions ready for `filaw_get_provision` |
+| `filaw_get_statute` | Read a statute's metadata and outline, one chapter, or its entry-into-force provisions |
+| `filaw_get_provision` | Read up to ten provisions as enacted, in an adopted consolidation, or as in force on a date |
+| `filaw_list_amendments` | List a statute's amending acts with commencement dates, transitional text, and preparatory works |
+| `filaw_get_decision` | Read court decisions in full or by published section |
+| `filaw_get_government_proposal` | Read a government proposal's outline or one section, or get its PDF link |
+| `filaw_list_reference` | List citation syntax, collections, accepted filters, and coverage limits |
 
 ## Capability reference
 
-The three search tools filter titles or metadata. Finlex Open Data has no full-text search. They accept `language` (`fin` by default, or `swe`), `start_year`, `end_year`, `published_since`, and `limit` (default 5, capped at 10 with a notice). Results are oldest first by year and number. Use `next_cursor` as `cursor` with the original query. Finlex supplies no total for these searches.
-
 ### `filaw_search_statutes` <sub>tool</sub>
 
-- Search Finnish or Swedish title substrings or exact Finlex keyword labels. Use `statute_type` with slugs such as `act` or `decree`, also accepted as `laki` or `asetus`.
-- `collection` defaults to `consolidated`. Use `as_enacted` for the Statute Book. `in_force` applies only to consolidated records.
-- Results include canonical numbers, source URIs, and `has_text` so callers can identify title-only records.
+- `title` (case-insensitive Finnish or Swedish substring), `keyword` (exact, case-sensitive Finlex label), `statute_type` (`act`, `decree`, `decision`, and `announcement` accept case-insensitive Finnish aliases `laki`, `asetus`, `päätös`, and `ilmoitus`), and `in_force`, plus the shared search filters under [Features](#features). Other type slugs go directly to Finlex. Check `filaw_list_reference` when an unlisted type returns no matches.
+- `collection` is `consolidated` (default) or `as_enacted` for the Statute Book; `in_force` works only on `consolidated` and fails as `unsupported_in_force_filter` otherwise
+- Rows carry `number`, `uri`, `is_in_force`, `latest_served_version`, `keywords`, and `has_text`, which is `false` for a title-only record
+
+---
 
 ### `filaw_search_decisions` <sub>tool</sub>
 
-- Choose `court: "KKO"` (Supreme Court) or `"KHO"` (Supreme Administrative Court). The default `type` is `precedent`. Both courts support `other_decision`, and KHO also supports `summary_archive`.
-- `keyword` matches exact Finlex labels. On an empty initial page, the server tries capitalizing a lowercase initial once and carries the resulting query into the continuation cursor.
+- `court` is required. KKO and KHO default to `precedent` and also publish `other_decision`. KHO also publishes `summary_archive`. TT and MAO each publish a single collection, `decision`. Unavailable combinations return `unsupported_decision_type`. Use exact `keyword` and the shared search filters.
+- An empty first page is retried once with the keyword's first letter capitalized, and a notice says when that matched
+- Rows carry `number`, `uri`, `keywords`, and available `ecli`, `date`, `diary_number`, and `first_paragraph`. Pass the exact `uri` to `filaw_get_decision`.
+
+---
 
 ### `filaw_search_government_proposals` <sub>tool</sub>
 
-- `title` matches a case-insensitive substring, for example `työsopimuslain`. Results identify proposals by HE number, link affected statutes, and report XML, PDF-only, or unknown text availability.
+- `title` (case-insensitive Finnish or Swedish substring, such as `työsopimuslain`) plus the shared search filters
+- Rows carry the HE `number`, `ministry`, `affected_statutes`, and `text_availability` (`xml`, `pdf_only`, or `unknown`)
+
+---
 
 ### `filaw_lookup_citation` <sub>tool</sub>
 
-- Resolve up to 25 `citations` per call. Accepted forms include `55/2001`, `SK 55/2001` (as enacted), `Työsopimuslaki`, `55/2001 7 luku 2 §`, `HE 157/2000`, and court numbers or ECLIs.
-- Each citation returns its own outcome. Ambiguous numbers or titles return candidates. A resolved citation with a provision address provides input for `filaw_get_provision`.
+- Accepts statute numbers (`55/2001` or `SK 55/2001` for the Statute Book), exact titles, curated abbreviations with an optional provision (`TSL 7:3`), `HE 157/2000`, published KKO, KHO, TT, and MAO decision numbers, and numeric KKO/KHO ECLIs. Processes the first 25 `citations`. Set `language` to `fin` (default) or `swe`.
+- One result per citation, in input order, with `status` `found`, `ambiguous` (with `candidates`), or `not_found` (with the failing `stage`, `parse` or `lookup`, and `guidance`)
+- A found statute citation that names a provision carries `provision_input`, ready to pass to `filaw_get_provision`
+
+---
 
 ### `filaw_get_statute` <sub>tool</sub>
 
-- Omit `part` for the outline and metadata, including available decree, preparatory work, correction, and translation links. Use a chapter such as `7 luku` or `entry_into_force` for the corresponding text.
-- Consolidated reads can select an `asof` date or an exact `version`, one at a time. The outline provides section selectors for `filaw_get_provision`. Translation links identify the last included amendment when Finlex records it.
+- `statute` takes a number, exact title, or curated abbreviation; `collection` is `consolidated` (default) or `as_enacted`; a consolidated read takes `asof` (default: today in Europe/Helsinki) or an exact eight-digit `version`, not both
+- Omit `part` for metadata and a compact outline with section addresses, temporal statuses, and unresolved paths and reasons. Set `include_evidence: true` for per-section evidence. Choose a chapter such as `7 luku` for wording and full evidence, or `entry_into_force` for the original commencement blocks.
+- Metadata includes decrees issued under the act, preparatory works, corrigenda, translations, and the AKN download link. `downloads.pdf` appears when Finlex serves a confirmed PDF for the selected expression. `downloads.pdf_notice` reports inconclusive availability.
+- `status` is `found`, `not_found`, `ambiguous`, `part_not_found`, or `title_only`
+
+---
 
 ### `filaw_get_provision` <sub>tool</sub>
 
-- Select up to ten `provisions` from one statute. Use natural addresses such as `7 luku 2 §` or copy selectors from the statute outline.
-- In the consolidated collection, `asof` requests wording effective on an ISO date and defaults to today in Europe/Helsinki when no `version` is supplied. An eight-digit `version` selects a served adoption snapshot, which may include prospective wording.
-- Dated reads can return established fragments, candidate wording, and unresolved paths when snapshots or commencement evidence leave gaps. Use `filaw_list_amendments` to inspect the underlying amendments and transitional text.
+- Processes the first ten `provisions` from one statute, written (`7 luku 3 § 2 mom.`, `21:1`, `3 a §`) or as `{ chapter, section, subsection, item }`. Statute, collection, and date selection work as in `filaw_get_statute`. An unparseable address returns `invalid_provision_address` on its own row.
+- Each result has a `status`: `found`, `not_yet_in_force`, `repealed`, `unresolved`, `not_found`, or `ambiguous`. Dated reads report `in_force_wording` apart from the `snapshot_wording` Finlex served, and an `unresolved` provision carries any `proven_wording` plus a typed `reason` per path
+- `evidence` names the controlling act and its recorded commencement and end dates for each contributing path. Read `evidence[].commencement_label` in the top-level `commencement_blocks` table when present. Exact reads can return distinct wordings at the same address in `snapshot_variants`; dated reads use commencement evidence and report any pending alternatives.
+
+---
 
 ### `filaw_list_amendments` <sub>tool</sub>
 
-- Lists amending acts newest first, with recorded commencement and end dates, published commencement and transitional text, preparatory-work references, and the earliest served version where available. Filter by recorded start dates or current status in Europe/Helsinki. The response includes the date used for status.
-- Pages default to 25 amendments and cap at 100. Continue with `next_offset` as `offset`.
+- A consolidated statute's amending acts, newest first; filter by recorded commencement date (`effective_from`, `effective_to`) or `status` (`adopted`, `in_force`, `expired`, `unknown`), judged as of today in Europe/Helsinki and echoed in `asof`
+- `limit` defaults to 25 and is clamped to 100; continue with `next_offset` as `offset`; `total` counts the matching acts
+- Rows carry commencement and end dates, Finlex's editorial note, published commencement and transitional text, the served consolidation label, and preparatory-work references (HE, committee report, parliamentary response)
+
+---
 
 ### `filaw_get_decision` <sub>tool</sub>
 
-- Read up to ten decisions. Use court numbers, numeric ECLIs, legacy KKO series such as `KKO 1975 I 1`, or structured `{ court, type, year, number }` selectors.
-- Omit `sections` for all published body text. Select `introduction`, `background`, `arguments`, `motivation`, or `decision` to narrow the read. Results identify missing sections and summary-only coverage where applicable.
+- Processes the first ten `decisions`, as exact Finlex URIs returned by search, published citations such as `KHO:1985-A-II-80`, `KKO 16/2024`, `TT 2025:1`, and `MAO:1/2025`, numeric KKO/KHO ECLIs, or `{ court, type, year, number }`. A URI selects its expression language. Other selectors use `language` (`fin` or `swe`).
+- Omit `sections` for the whole published body, or pick from `introduction`, `background`, `arguments`, `motivation`, and `decision`; requested sections the record lacks are listed in `missing_sections`
+- Results carry the headnote, `cited_provisions` with Finlex links where resolvable, and a `notice` when a pre-1980 KKO record has only a heading or short summary. A `not_found` row gives `stage` (`parse` or `lookup`) and `guidance`, with `unsupported_decision_type` where applicable.
+
+---
 
 ### `filaw_get_government_proposal` <sub>tool</sub>
 
-- Use a proposal number such as `HE 157/2000`. Omit `part` for the heading outline and text sizes. Use a selector from the outline or an exact unique heading for section text.
-- PDF-only proposals return metadata and the source PDF link. The server reads text supplied as XML.
+- `proposal` as `HE 157/2000` or `157/2000`, in `fin` or `swe`. Omit `part` for the heading outline, then pass a heading `selector` or exact, unique heading. Both outline rows and ambiguous candidates carry published `num` when present, one-based `level` within the outline group, and part size in characters.
+- `status` is `outline`, `part`, `ambiguous` (repeated heading, with `candidates`), `part_not_found`, `pdf_only` (with the Finlex PDF `url`), `text_unavailable`, or `not_found`; a number without a four-digit year fails as `invalid_proposal`
+
+---
 
 ### `filaw_list_reference` <sub>tool</sub>
 
-- Returns citation and provision syntax, curated abbreviation mappings, statute types, court collections, language and history coverage, and pagination rules. Takes an empty object and works offline.
+- Takes an empty object and makes no Finlex request
+- Returns collections and court types, statute type filters, numbering and version-label rules, provision syntax, curated abbreviations, ECLI forms, search and cursor rules, and coverage limits such as KKO full text from 1980 and the KHO summary archive from 1946
 
 ## Features
 
 Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
 
-- Finlex requests start at least one second apart, with up to three in flight. When the shared queue fills, the server returns a retry delay.
-- A combined XML page above 16 MiB is fetched one document at a time. An individual expression above 8 MiB returns `finlex_response_too_large`. Read that expression directly on Finlex. Limits apply after decompression.
-- Resolved expressions and latest-version aliases are cached for up to ten minutes, with up to 64 entries per cache and a 24 MiB source-size budget for parsed documents.
-- Text returned in `content[]` preserves the data in `structuredContent`, including evidence, source links, and unresolved results.
+Finlex-specific:
+
+- Keyless Finlex Open Data API: consolidated statutes, the Statute Book, KKO, KHO, TT, and MAO decisions, government proposals, and translation links, in Finnish and Swedish
+- The Statute Book (`as_enacted`) holds the authentic enacted wording. Consolidations are informational and can include adopted amendments before they take effect, so dated reads rebuild in-force wording path by path from commencement evidence and return `unresolved` where that evidence runs out
+- Search covers titles and metadata; Finlex Open Data has no full-text search. The three search tools share `language` (`fin` default or `swe`), `start_year`, `end_year`, `published_since`, and `limit` (default 5, clamped to 10). Pages run oldest first and continue with `next_cursor`; Finlex reports no total
+- One request queue per process: requests start at least one second apart with at most three in flight, a Finlex rate limit holds every caller behind a shared cooldown, and a call that cannot be queued fails as `RateLimited` with a `retryAfter` delay
+- Responses are capped after decompression at 8 MiB per document and 16 MiB per search page. An oversized page is read one document at a time, and an oversized document fails as `finlex_response_too_large`. Parsed documents are cached for up to ten minutes
+
+Agent-friendly output:
+
+- Provenance on every result: the Finlex attribution and license, exact expression URIs, and the adoption labels behind each statute read (`expression_version`, `latest_version`, `first_served_version`)
+- Per-item outcomes: `filaw_lookup_citation`, `filaw_get_provision`, and `filaw_get_decision` preserve ordering and duplicates. Inputs beyond the applied cap appear in `deferred`, with a notice. Missing or unparseable selectors return their own result and guidance.
+- Dated evidence: dated reads carry path-specific statuses and typed `unresolved` reasons. Chapter and provision reads include evidence connecting the wording to controlling acts and commencement blocks. Link-only changes preserve the visible wording, and an amendment with confirmed changes elsewhere does not create a conflict at the selected path.
+- Call-level errors provide stable reasons and recovery hints for incompatible selectors, invalid ranges or cursors, unexpected Finlex payloads, and oversized responses.
+- Lossless text: `content[]` carries the same data as `structuredContent`, evidence and source links included
 
 ## Getting started
+
+Add it to Claude Code:
 
 ```sh
 claude mcp add finland-law-mcp-server -- npx -y @cyanheads/finland-law-mcp-server
@@ -122,31 +161,29 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-Finlex requires no API key. For Docker or a source build, see [Running the server](#running-the-server).
+Finlex needs no API key. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `MCP_TRANSPORT_TYPE` | Transport, `stdio` or `http` | `stdio` |
-| `MCP_HTTP_HOST` | HTTP listen address | `127.0.0.1` |
-| `MCP_HTTP_PORT` | HTTP server port | `3010` |
-| `MCP_HTTP_ENDPOINT_PATH` | HTTP endpoint path | `/mcp` |
-| `MCP_SESSION_MODE` | HTTP session mode, `stateless`, `stateful`, or `auto` | `auto`; example and Docker use `stateless` |
-| `MCP_AUTH_MODE` | Authentication, `none`, `jwt`, or `oauth` | `none` |
-| `MCP_LOG_LEVEL` | Log level | `info` |
-| `LOGS_DIR` | Directory for log files | `<app-root>/logs` |
-| `STORAGE_PROVIDER_TYPE` | Framework storage backend | `in-memory` |
-| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry) | `false` |
-| `MCP_USAGE_REPORTING` | Opt in to sending tool-call summaries to the maintainer | `false` |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
+| `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Set `true` to send the maintainer a daily summary of tool-call counts, failure kinds, and latency. Arguments, outputs, and error messages are never included, and `DO_NOT_TRACK` turns it off. | `false` |
 
-See [`.env.example`](./.env.example) for common framework overrides.
+See [`.env.example`](./.env.example) for the common framework overrides.
 
 ## Running the server
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher and Node.js v24+.
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 
@@ -186,9 +223,10 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools/definitions/` | Ten tool definitions and shared statute schemas |
-| `src/services/finlex/` | Finlex transport, Akoma Ntoso parsing, document lookup, citations, and effective-date reconstruction |
-| `tests/integration/` | Fixture-backed integration tests |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Ten tools, plus the statute schemas three of them share. |
+| `src/services/finlex` | Finlex service layer: paced transport, route validation, Akoma Ntoso XML parsing, citation grammar, search, and statute version history. |
+| `tests/` | Fixture-backed integration tests. |
+| `docs/` | Design notes, including effective-date reconstruction and Finlex source constraints, and the generated project tree. |
 
 ## Development guide
 
@@ -212,4 +250,4 @@ bun run test
 
 This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
 
-Source material from [Finlex Open Data](https://www.finlex.fi/fi/avoin-data), published by Finland’s Ministry of Justice and Legal Register Centre under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This server reformats the material.
+Source material from [Finlex Open Data](https://www.finlex.fi/fi/avoin-data), published by Finland's Ministry of Justice and Legal Register Centre under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This server reformats the material.

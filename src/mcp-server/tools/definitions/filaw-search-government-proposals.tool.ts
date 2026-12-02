@@ -4,6 +4,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   credit,
   proposalSummary,
@@ -37,6 +38,50 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
       )
       .describe('Matching government proposal expressions in Finlex list order.'),
   }),
+  errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_year_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The start year is after the end year.',
+      recovery: 'Set start_year to the end year or an earlier year.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'cursor_mismatch',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The continuation cursor is invalid for this search.',
+      recovery: 'Restart without cursor, then continue using next_cursor with the same filters.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+  ],
   async handler(input, ctx) {
     const { rows, limit, next_cursor, notices } = await searchDocuments(
       input,

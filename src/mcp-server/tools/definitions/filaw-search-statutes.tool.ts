@@ -4,9 +4,14 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, serializationError } from '@cyanheads/mcp-ts-core/errors';
-import { documentPath } from '../../../services/finlex/client.js';
-import { credit, keywords, referencedLabel } from '../../../services/finlex/document-metadata.js';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import {
+  credit,
+  documentTitle,
+  keywords,
+  referencedLabel,
+} from '../../../services/finlex/document-metadata.js';
+import { documentPath } from '../../../services/finlex/routes.js';
 import {
   blankFilter,
   changeStatus,
@@ -15,11 +20,8 @@ import {
   searchPageFields,
   searchText,
 } from '../../../services/finlex/search.js';
-import {
-  statuteHasText,
-  statuteLabel,
-  statuteTitle,
-} from '../../../services/finlex/statute-metadata.js';
+import { sourceShapeError } from '../../../services/finlex/source-shape-error.js';
+import { statuteHasText, statuteLabel } from '../../../services/finlex/statute-metadata.js';
 import { statuteSlugs, statuteTypes } from '../../../services/finlex/vocabulary.js';
 import { attr, expressionUri, first } from '../../../services/finlex/xml.js';
 
@@ -62,7 +64,7 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       ])
       .optional()
       .describe(
-        'Finlex statute type slug, such as act or decree. Laki and asetus are accepted aliases.',
+        'Finlex statute type slug (act, decree, decision, announcement) or Finnish alias (laki, asetus, päätös, ilmoitus). See filaw_list_reference.',
       ),
     in_force: z
       .boolean()
@@ -78,6 +80,48 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       .describe('Matching statute expressions in Finlex list order.'),
   }),
   errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_year_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The start year is after the end year.',
+      recovery: 'Set start_year to the end year or an earlier year.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'cursor_mismatch',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The continuation cursor is invalid for this search.',
+      recovery: 'Restart without cursor, then continue using next_cursor with the same filters.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
     {
       reason: 'unsupported_in_force_filter',
       code: JsonRpcErrorCode.ValidationError,
@@ -107,12 +151,12 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       const uri = expressionUri(node);
       const [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
       if (!year || !number)
-        throw serializationError('Finlex returned a statute without a year and number.');
+        throw sourceShapeError('Finlex returned a statute without a year and number.');
       const force = attr(first(first(node, 'proprietary'), 'isInForce'), 'value');
       return {
         number: `${number}/${year}`,
         uri,
-        title: statuteTitle(node),
+        title: documentTitle(node),
         type: referencedLabel(node, 'typeStatute'),
         is_in_force: force === 'true' ? true : force === 'false' ? false : undefined,
         latest_served_version: input.collection === 'consolidated' ? statuteLabel(uri) : undefined,
@@ -127,10 +171,13 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       );
     }
     if (items.length === 0) {
+      const unlistedType = statuteType && !statuteTypes.some(({ slug }) => slug === statuteType);
       notices.push(
         input.cursor
           ? 'This continuation page has no further matches.'
-          : 'Titles are Finnish or Swedish substrings. Try an exact Finlex keyword, relax the in-force filter, or use filaw_lookup_citation for a known number.',
+          : unlistedType
+            ? 'No matches for these filters. Check statute_type against filaw_list_reference or retry without the type filter.'
+            : 'Titles are Finnish or Swedish substrings. Try an exact Finlex keyword, relax the in-force filter, or use filaw_lookup_citation for a known number.',
       );
     }
     return { items, limit, next_cursor, source: credit, ...(notices.length > 0 && { notices }) };

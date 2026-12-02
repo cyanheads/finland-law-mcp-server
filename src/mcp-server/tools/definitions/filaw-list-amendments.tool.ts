@@ -4,8 +4,10 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { listAmendments } from '@/services/finlex/statutes.js';
-import { day, inputLanguage, missFields, statute, statuteJson } from './statute-schemas.js';
+import { inputLanguage } from '@/services/finlex/vocabulary.js';
+import { day, missFields, statute, statuteJson } from './statute-schemas.js';
 
 const amendmentStatus = z
   .enum(['adopted', 'in_force', 'expired', 'unknown'])
@@ -81,6 +83,43 @@ export const filawListAmendments = tool('filaw_list_amendments', {
     next_offset: z.number().optional().describe('Offset for the next page if more rows match.'),
     limit_clamp: z.string().optional().describe('Notice when the page size was clamped.'),
   }),
+  errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_effective_date_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The effective-from date is after the effective-to date.',
+      recovery: 'Set effective_from to effective_to or an earlier date.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+  ],
   handler: (input, ctx) => listAmendments(input, ctx.signal),
   format: statuteJson,
 });

@@ -1,6 +1,6 @@
 # finland-law-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 07:20:59
+Generated on: 2026-12-02 11:40:40
 
 ```text
 finland-law-mcp-server/
@@ -135,12 +135,11 @@ finland-law-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── finland-law-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── filaw-get-decision.tool.ts
@@ -153,16 +152,19 @@ finland-law-mcp-server/
 │   │           ├── filaw-search-decisions.tool.ts
 │   │           ├── filaw-search-government-proposals.tool.ts
 │   │           ├── filaw-search-statutes.tool.ts
+│   │           ├── read-batch.ts
 │   │           └── statute-schemas.ts
 │   ├── services/
 │   │   └── finlex/
 │   │       ├── citation-grammar.ts
 │   │       ├── client.ts
 │   │       ├── document-metadata.ts
+│   │       ├── enacted-chapter-scope.ts
 │   │       ├── identity.ts
 │   │       ├── request.ts
 │   │       ├── routes.ts
 │   │       ├── search.ts
+│   │       ├── source-shape-error.ts
 │   │       ├── statute-history.ts
 │   │       ├── statute-metadata.ts
 │   │       ├── statutes.ts
@@ -170,21 +172,19 @@ finland-law-mcp-server/
 │   │       └── xml.ts
 │   └── index.ts
 ├── tests/
-│   ├── fuzz/
 │   ├── integration/
 │   │   ├── document-fixtures.ts
 │   │   ├── finlex-catalog-cache.int.test.ts
 │   │   ├── finlex-citation.int.test.ts
 │   │   ├── finlex-clock.ts
 │   │   ├── finlex-document-reads.int.test.ts
+│   │   ├── finlex-recovery.int.test.ts
 │   │   ├── finlex-search.int.test.ts
 │   │   ├── finlex-statutes.int.test.ts
 │   │   ├── finlex-temporal-evidence.int.test.ts
 │   │   └── finlex-transport.int.test.ts
-│   ├── prompts/
-│   ├── resources/
-│   ├── smoke/
 │   └── tools/
+│       └── blank-language.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

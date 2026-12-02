@@ -4,18 +4,22 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getStatute } from '@/services/finlex/statutes.js';
 import {
   address,
+  commencementBlocks,
   evidence,
   identityFields,
   issues,
   selection,
+  snapshotVariants,
   statuteJson,
 } from './statute-schemas.js';
 
 const outline = {
   heading: z.string().optional().describe('Finlex heading.'),
+  snapshot_variants: snapshotVariants,
   path: z.string().optional().describe('Stable structural path.'),
   state: z
     .enum(['effective', 'future', 'absent', 'repealed', 'snapshot', 'unresolved'])
@@ -40,6 +44,10 @@ export const filawGetStatute = tool('filaw_get_statute', {
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...selection,
+    include_evidence: z
+      .boolean()
+      .optional()
+      .describe('Include per-section evidence in an outline. Chapter reads always include it.'),
     part: z
       .string()
       .trim()
@@ -48,6 +56,7 @@ export const filawGetStatute = tool('filaw_get_statute', {
   }),
   output: z.object({
     ...identityFields,
+    commencement_blocks: commencementBlocks,
     status: z
       .enum(['found', 'not_found', 'ambiguous', 'part_not_found', 'title_only'])
       .describe('Statute and part resolution outcome.'),
@@ -103,7 +112,8 @@ export const filawGetStatute = tool('filaw_get_statute', {
     downloads: z
       .object({
         akn: z.string().describe('Finlex Akoma Ntoso URL.'),
-        pdf: z.string().describe('Finlex PDF URL.'),
+        pdf: z.string().optional().describe('Confirmed Finlex PDF URL.'),
+        pdf_notice: z.string().optional().describe('Reason PDF availability is uncertain.'),
       })
       .optional()
       .describe('Source manifestation links.'),
@@ -139,6 +149,64 @@ export const filawGetStatute = tool('filaw_get_statute', {
       .optional()
       .describe('Published commencement blocks of the selected expression.'),
   }),
+  errors: [
+    {
+      reason: 'invalid_finlex_xml',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex did not supply a valid legal XML document.',
+      recovery: 'Open the source document directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'missing_expression_uri',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'A Finlex XML document omits its expression URI.',
+      recovery: 'Find the published expression directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'asof_with_as_enacted',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'An as-enacted read includes an effective date or adoption label.',
+      recovery: 'Omit asof and version, or use the consolidated collection.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'conflicting_statute_selectors',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A consolidated read includes both an effective date and an adoption label.',
+      recovery: 'Choose asof for effective wording or version for an adopted expression.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'before_earliest_served_wording',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The requested date precedes verified source coverage.',
+      recovery: 'Choose a later asof date or consult earlier Statute Book material.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_statute_part',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The part selector is not a recognized chapter or commencement selector.',
+      recovery: 'Select a chapter such as 7 luku or use entry_into_force.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unexpected_source_shape',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex supplied malformed or inconsistent data.',
+      recovery: 'Consult the document or search results directly in Finlex.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'finlex_response_too_large',
+      code: JsonRpcErrorCode.SerializationError,
+      when: 'Finlex exceeded the source response size limit.',
+      recovery: 'Narrow the selection or open the original in Finlex.',
+      thrownBy: 'service',
+    },
+  ],
   handler: (input, ctx) => getStatute(input, ctx.signal),
   format: statuteJson,
 });

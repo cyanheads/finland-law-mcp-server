@@ -16,6 +16,11 @@ function issueDate(root: Element) {
   );
 }
 
+/** Return the title recorded in a Finlex XML document, where supplied. */
+export function documentTitle(doc: Element): string | undefined {
+  return plain(first(doc, 'docTitle')) || undefined;
+}
+
 /** Source keyword labels accepted by the case-sensitive keyword filter. */
 export function keywords(root: Element): string[] {
   return desc(first(root, 'meta'), 'keyword').flatMap((node) => attr(node, 'showAs') ?? []);
@@ -94,7 +99,7 @@ export function proposalSummary(root: Element): z.infer<typeof proposalSummarySc
   return {
     uri,
     number: `HE ${number}/${year}`,
-    title: plain(first(root, 'docTitle')) || undefined,
+    title: documentTitle(root),
     date: issueDate(root),
     state: attr(first(root, 'state'), 'value'),
     ministry: referencedLabel(root, 'administrativeBranch'),

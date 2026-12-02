@@ -3,11 +3,14 @@
  * @module services/finlex/statute-metadata
  */
 
-import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
-import { documentPath, getDocument, listDocuments } from './client.js';
-import { finlexApiBase } from './routes.js';
-import type { Language } from './vocabulary.js';
+import { normalizeIdentifier } from './citation-grammar.js';
+import { getDocument, listDocuments } from './client.js';
+import { documentTitle, keywords } from './document-metadata.js';
+import { pdfAvailability } from './request.js';
+import { documentPath, finlexApiBase } from './routes.js';
+import { sourceShapeError } from './source-shape-error.js';
+import { type Language, statuteSlugs, translationSlug } from './vocabulary.js';
 import { attr, children, desc, expressionUri, first, markdown, plain } from './xml.js';
 
 const helsinkiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Helsinki' });
@@ -34,11 +37,12 @@ export function originalReference(work: string, language: Language, number: stri
 }
 
 export async function statuteCatalog(work: string, signal: AbortSignal, translations = false) {
-  const collection = translations ? 'statute-foreign-language-translation' : 'statute-consolidated';
+  const collection = translations ? translationSlug : statuteSlugs.consolidated;
   const prefix = `${work.replace(/\/act\/[^/]+\//u, `/act/${collection}/`)}/`;
   const [, year, number] = /\/(\d{4})\/([^/]+)$/.exec(work) ?? [];
-  if (!year || !number) throw serializationError('Finlex returned an invalid statute work URI.');
+  if (!year || !number) throw sourceShapeError('Finlex returned an invalid statute work URI.');
   const uris = new Set<string>();
+  const limit = 10;
   let lastSeen: string | undefined;
   for (;;) {
     const page = await listDocuments(
@@ -47,7 +51,7 @@ export async function statuteCatalog(work: string, signal: AbortSignal, translat
         documentNumber: number,
         startYear: Number(year),
         endYear: Number(year),
-        limit: 10,
+        limit,
         lastSeen,
       },
       signal,
@@ -56,16 +60,12 @@ export async function statuteCatalog(work: string, signal: AbortSignal, translat
       const path = documentPath(row.akn_uri);
       if (path?.startsWith(prefix)) uris.add(path);
     }
-    if (page.length < 10) return [...uris];
+    if (page.length < limit) return [...uris];
     const next = page.at(-1)?.akn_uri;
     if (!next || next === lastSeen)
-      throw serializationError('Finlex statute pagination did not advance.');
+      throw sourceShapeError('Finlex statute pagination did not advance.');
     lastSeen = next;
   }
-}
-
-export function statuteTitle(doc: Element): string | undefined {
-  return plain(first(doc, 'docTitle')) || undefined;
 }
 
 /** Finlex can mark title-only expressions on the act or its body. */
@@ -84,34 +84,29 @@ export function statuteHasText(doc: Element): boolean {
 
 export function statuteBasics(doc: Element) {
   const meta = first(doc, 'meta');
-  const property = meta && first(meta, 'proprietary');
-  const force = property && children(property, 'inForce')[0];
-  const references = meta && first(meta, 'references');
+  const property = first(meta, 'proprietary');
+  const force = children(property, 'inForce')[0];
+  const references = children(first(meta, 'references'));
   const resolve = (tag: string) => {
-    const id = attr(property && first(property, tag), 'refersTo')?.slice(1);
-    return id && references
+    const id = attr(first(property, tag), 'refersTo')?.slice(1);
+    return id
       ? attr(
-          children(references).find((node) => attr(node, 'eId') === id),
+          references.find((node) => attr(node, 'eId') === id),
           'showAs',
         )
       : undefined;
   };
-  const authoritative = attr(meta && first(meta, 'FRBRauthoritative'), 'value');
-  const inForce = attr(property && first(property, 'isInForce'), 'value');
+  const authoritative = attr(first(meta, 'FRBRauthoritative'), 'value');
+  const inForce = attr(first(property, 'isInForce'), 'value');
   return {
     type: resolve('typeStatute'),
     administrative_branch: resolve('administrativeBranch'),
     authoritative: authoritative === undefined ? undefined : authoritative === 'true',
     is_in_force: inForce === undefined ? undefined : inForce === 'true',
-    effective_from: attr(force && first(force, 'dateEntryIntoForce'), 'date'),
-    effective_to: attr(force && first(force, 'dateInForceEnd'), 'date'),
-    keywords: meta ? desc(meta, 'keyword').flatMap((node) => attr(node, 'showAs') ?? []) : [],
+    effective_from: attr(first(force, 'dateEntryIntoForce'), 'date'),
+    effective_to: attr(first(force, 'dateInForceEnd'), 'date'),
+    keywords: keywords(doc),
   };
-}
-
-export function sourceLinks(doc: Element) {
-  const uri = expressionUri(doc);
-  return { akn: `${finlexApiBase}${uri}/main.akn`, pdf: `${finlexApiBase}${uri}/main.pdf` };
 }
 
 /** The original commencement section/chapter and each later amendment block. */
@@ -188,8 +183,10 @@ function scopedDates(block: Element): { path: string; date: string }[] | undefin
       );
     const date = textDate(statement);
     if (!scope?.[1] || !scope[2] || !date) return;
-    const id = (value: string) => value.toLowerCase().replace(/\s+/gu, '');
-    result.push({ path: `chp_${id(scope[1])}__sec_${id(scope[2])}`, date });
+    result.push({
+      path: `chp_${normalizeIdentifier(scope[1])}__sec_${normalizeIdentifier(scope[2])}`,
+      date,
+    });
   }
   return result.length ? result : undefined;
 }
@@ -206,8 +203,7 @@ function preparatoryWorks(block: Element, uri: string) {
 /** Rows are keyed by the amending act's adoption label, independently of served versions. */
 export function amendmentRows(doc: Element) {
   const uri = expressionUri(doc);
-  const meta = first(doc, 'meta');
-  const amendedBy = meta && first(meta, 'amendedBy');
+  const amendedBy = first(first(doc, 'meta'), 'amendedBy');
   const blocks = new Map(
     commencementBlocks(doc).map((block) => [
       attr(block, 'eId')?.match(/^entryIntoForce_(\d{8})$/)?.[1],
@@ -228,7 +224,7 @@ export function amendmentRows(doc: Element) {
       preparatory_works: string[];
     }
   >();
-  for (const node of amendedBy ? children(amendedBy, 'statuteReference') : []) {
+  for (const node of children(amendedBy, 'statuteReference')) {
     const ref = first(node, 'ref');
     const actUri = attr(ref, 'href');
     const id = actUri?.match(/^\/akn\/fi\/act\/statute\/(\d{4})\/(\d{1,4})$/);
@@ -283,35 +279,33 @@ export async function statuteReferences(
 ) {
   const uri = expressionUri(doc);
   const meta = first(doc, 'meta');
-  const issued = meta && first(meta, 'issuedUnderThisAct');
-  const corrigenda = meta
-    ? desc(meta, 'corrigendum').flatMap((node) => {
-        const expression = attr(node, 'href');
-        const path = attr(first(node, 'ref'), 'href');
-        return expression && path && /^[\w./-]+$/.test(path) && !path.split('/').includes('..')
-          ? [
-              {
-                uri: expression,
-                url: `${finlexApiBase}${expression}/${path}`,
-                published: attr(first(node, 'datePublished'), 'date'),
-              },
-            ]
-          : [];
-      })
-    : [];
+  const issued = first(meta, 'issuedUnderThisAct');
+  const corrigenda = desc(meta, 'corrigendum').flatMap((node) => {
+    const expression = attr(node, 'href');
+    const path = attr(first(node, 'ref'), 'href');
+    return expression && path && /^[\w./-]+$/.test(path) && !path.split('/').includes('..')
+      ? [
+          {
+            uri: expression,
+            url: `${finlexApiBase}${expression}/${path}`,
+            published: attr(first(node, 'datePublished'), 'date'),
+          },
+        ]
+      : [];
+  });
   const preliminary = (source: Element) =>
     desc(source, 'hcontainer').find((node) => attr(node, 'name') === 'preliminaryWork');
   const preliminaryBlock = preliminary(doc);
   const [issuedUnder, translationUris, original] = await Promise.all([
     Promise.all(
-      (issued ? desc(issued, 'ref') : []).flatMap((ref) => {
+      desc(issued, 'ref').flatMap((ref) => {
         const reference = attr(ref, 'href');
         if (!reference?.match(/^\/akn\/fi\/act\/statute-consolidated\/\d{4}\/[\w-]+$/)) return [];
         return [
           getDocument(`${reference}/${language}@latest`, signal).then((linked) => ({
             number: plain(ref),
             uri: linked ? expressionUri(linked) : reference,
-            title: linked && statuteTitle(linked),
+            title: linked && documentTitle(linked),
           })),
         ];
       }),
@@ -346,11 +340,18 @@ export async function statuteReferences(
           markdown(node, expressionUri(original)),
         )
       : originalBlocks.flatMap((node) => preparatoryWorks(node, uri));
+  const pdf = new URL(`${finlexApiBase}${uri}/main.pdf`);
+  const availability = await pdfAvailability(pdf, signal);
   return {
     issued_under_this_act: issuedUnder,
     corrigenda,
     translations,
     preparatory_works: works,
-    downloads: sourceLinks(doc),
+    downloads: {
+      akn: `${finlexApiBase}${uri}/main.akn`,
+      pdf: availability === 'available' ? pdf.href : undefined,
+      pdf_notice:
+        availability === 'unknown' ? 'Finlex PDF availability could not be confirmed.' : undefined,
+    },
   };
 }
