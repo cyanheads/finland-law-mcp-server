@@ -1,0 +1,183 @@
+/**
+ * @fileoverview Shared statutory citation, source, and commencement schemas.
+ * @module mcp-server/tools/definitions/statute-schemas
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+
+export const language = z.enum(['fin', 'swe']).describe('Finlex expression language.');
+export const collection = z
+  .enum(['consolidated', 'as_enacted'])
+  .describe('Consolidated acts or the original Statute Book.');
+export const statute = z
+  .string()
+  .trim()
+  .min(1)
+  .describe('Statute number/year, exact Finlex title, or curated abbreviation.');
+export const day = z.union([
+  z.string().regex(/^\s*$/u).describe('Blank leaves the selector unset.'),
+  z.iso
+    .date()
+    .refine((value) => !value.startsWith('0000-'))
+    .describe('Positive calendar date as YYYY-MM-DD.'),
+]);
+export const version = z.union([
+  z.string().regex(/^\s*$/u).describe('Blank leaves the selector unset.'),
+  z
+    .string()
+    .regex(/^(?!0000)\d{8}$/)
+    .describe('Eight-digit adopted expression label YYYYNNNN.'),
+]);
+
+export const inputLanguage = z
+  .union([
+    z
+      .literal('')
+      .transform(() => 'fin' as const)
+      .describe('Blank defaults to Finnish.'),
+    language,
+  ])
+  .default('fin')
+  .describe('Finnish fin or Swedish swe.');
+
+export const selection = {
+  statute,
+  collection: z
+    .union([
+      z
+        .literal('')
+        .transform(() => 'consolidated' as const)
+        .describe('Blank defaults to consolidated.'),
+      collection,
+    ])
+    .default('consolidated')
+    .describe('Use as_enacted for authoritative Statute Book text.'),
+  language: inputLanguage,
+  asof: day
+    .optional()
+    .describe('Consolidated effective date. Defaults to today in Europe/Helsinki without version.'),
+  version: version.optional().describe('Read an exact consolidated adopted expression. Omit asof.'),
+};
+
+export const missFields = {
+  found: z
+    .literal(false)
+    .optional()
+    .describe('False if Finlex did not serve the requested identity.'),
+  guidance: z.string().optional().describe('Next step for a miss or ambiguity.'),
+  candidates: z
+    .array(
+      z
+        .object({
+          number: z.string().describe('Canonical statute number/year.'),
+          uri: z.string().describe('Finlex expression URI.'),
+          title: z.string().optional().describe('Finlex title.'),
+        })
+        .describe('Candidate statute identity.'),
+    )
+    .optional()
+    .describe('Candidate statute identities.'),
+  language,
+  source_credit: z.string().describe('Finlex attribution and licence.'),
+};
+
+export const identityFields = {
+  ...missFields,
+  statute: z.string().optional().describe('Canonical statute number/year.'),
+  collection,
+  asof: z.iso.date().optional().describe('Date used to resolve effective wording.'),
+  version: z.string().optional().describe('Requested exact expression label.'),
+  expression_uri: z.string().optional().describe('Selected Finlex expression URI.'),
+  expression_version: z.string().optional().describe('Adoption label on the selected expression.'),
+  latest_version: z
+    .string()
+    .optional()
+    .describe('Latest adoption label available in this language.'),
+  first_served_version: z
+    .string()
+    .optional()
+    .describe('Earliest adoption label available in this language.'),
+  title_fin: z.string().optional().describe('Finnish Finlex title.'),
+  title_swe: z.string().optional().describe('Swedish Finlex title.'),
+  authoritative: z.boolean().optional().describe('Finlex authoritative marker.'),
+  as_enacted: z
+    .object({
+      statute,
+      collection: z.literal('as_enacted').describe('Statute Book collection.'),
+      language,
+      uri: z.string().describe('Original expression URI.'),
+    })
+    .optional()
+    .describe('Use this identity to retrieve the as-enacted expression.'),
+};
+
+export const address = z
+  .object({
+    chapter: z
+      .string()
+      .trim()
+      .regex(/^(?:[1-9]\d*(?:\s*[a-z])?)?$/iu)
+      .optional()
+      .describe('Chapter identifier, including any suffix.'),
+    section: z
+      .string()
+      .trim()
+      .regex(/^[1-9]\d*(?:\s*[a-z])?$/iu)
+      .describe('Section identifier, including any suffix.'),
+    subsection: z.number().int().positive().optional().describe('One-based moment number.'),
+    item: z.number().int().positive().optional().describe('One-based item number.'),
+  })
+  .strict()
+  .describe('Normalized provision address.');
+
+export const provisionSelector = z
+  .union([
+    z.string().trim().min(1).describe('A written provision address.'),
+    address.describe('A structured provision address.'),
+  ])
+  .describe('Written or structured provision selector.');
+
+export const evidence = z
+  .array(
+    z
+      .object({
+        path: z.string().describe('Stable element path.'),
+        expression_uri: z.string().describe('Expression supplying this evidence.'),
+        label: z.string().optional().describe('Controlling adoption label.'),
+        act: z.string().optional().describe('Controlling act number/year.'),
+        act_uri: z.string().optional().describe('Statute Book URI of the controlling act.'),
+        effective_from: z.string().optional().describe('Recorded commencement date.'),
+        effective_to: z.string().optional().describe('Recorded last effective day.'),
+        commencement: z
+          .string()
+          .optional()
+          .describe('Published commencement block with transitional text.'),
+      })
+      .describe('Evidence for one structural path.'),
+  )
+  .describe('Source evidence per contributing path.');
+
+export const issues = z
+  .array(
+    z
+      .object({
+        path: z.string().describe('Path whose date resolution is unresolved.'),
+        reason: z
+          .enum([
+            'missing_commencement',
+            'staggered_or_conditional_commencement',
+            'missing_predecessor',
+            'ambiguous_element_identity',
+            'conflicting_effect',
+            'unconfirmed_restoration',
+          ])
+          .describe('Reason the available evidence cannot establish effective wording.'),
+      })
+      .describe('One unresolved structural path.'),
+  )
+  .describe('Paths and reasons left unresolved.');
+
+/** A lossless text representation for clients that read only MCP content. */
+export function statuteJson(result: unknown) {
+  return [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }];
+}

@@ -1,0 +1,229 @@
+/**
+ * @fileoverview Keyset discovery over Finlex's list and XML page responses.
+ * @module services/finlex/search
+ */
+
+import { Buffer } from 'node:buffer';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { z } from '@cyanheads/mcp-ts-core';
+import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { documentPath, getDocument, listDocuments, pageDocuments } from './client.js';
+import { expressionKey } from './routes.js';
+import { languages, statuteSlugs } from './vocabulary.js';
+import { attr, expressionUri, first } from './xml.js';
+
+const defaultLimit = 5;
+const maximumLimit = 10;
+const cursorKey = randomBytes(32);
+const cursorSchema = z.tuple([z.string(), z.boolean()]);
+
+/** Form clients can send a blank for an unset optional filter. */
+export const blankFilter = z
+  .string()
+  .regex(/^\s*$/u)
+  .transform(() => undefined)
+  .describe('Blank leaves the filter unset.');
+
+/** Normalize optional free-text filters before binding them to the search cursor. */
+export const searchText = z
+  .string()
+  .trim()
+  .transform((value) => value || undefined)
+  .optional();
+
+const searchYear = z.number().int().min(1000).max(9999).optional();
+
+/** Search filters shared by statute, court decision, and government proposal discovery. */
+export const searchFilters = z.object({
+  language: z.enum(languages).default('fin').describe('Source expression language.'),
+  start_year: searchYear.describe('First document year, inclusive.'),
+  end_year: searchYear.describe('Last document year, inclusive.'),
+  published_since: z
+    .union([
+      blankFilter,
+      z.iso.datetime({ offset: true }).describe('ISO 8601 date and time with a timezone.'),
+    ])
+    .optional()
+    .describe('Publication or change cutoff as an ISO 8601 timestamp with a timezone.'),
+  limit: z
+    .number()
+    .int()
+    .positive()
+    .default(defaultLimit)
+    .describe('Maximum rows to return. Values above 10 are clamped to 10.'),
+  cursor: z
+    .string()
+    .max(1024)
+    .transform((value) => (value.trim() ? value : undefined))
+    .optional()
+    .describe('Continuation from the preceding page of the same search.'),
+});
+
+/** Fields shared by all Finlex search responses. */
+export const searchPageFields = {
+  limit: z.number().describe('Applied page size.'),
+  next_cursor: z
+    .string()
+    .optional()
+    .describe('Continue the same search after the last listed expression.'),
+  source: z.string().describe('Source and license attribution.'),
+  notices: z
+    .array(z.string())
+    .optional()
+    .describe('Page-size adjustments, search recovery or source coverage notices when relevant.'),
+};
+
+/** Finlex change status applies only when the search includes a publication cutoff. */
+export const changeStatus = z
+  .enum(['NEW', 'MODIFIED'])
+  .optional()
+  .describe('Finlex change status when recorded for a publication change query.');
+
+type SearchInput = z.infer<typeof searchFilters>;
+type Options = {
+  type: string;
+  title?: string | undefined;
+  keyword?: string | undefined;
+  capitalizeKeyword?: boolean;
+  statuteType?: string | undefined;
+  inForce?: boolean | undefined;
+};
+
+function signature(query: string, payload: string): Buffer {
+  return createHmac('sha256', cursorKey).update(query).update('.').update(payload).digest();
+}
+
+function makeCursor(query: string, lastSeen: string, capitalized: boolean): string {
+  const payload = Buffer.from(JSON.stringify([lastSeen, capitalized])).toString('base64url');
+  return `${payload}.${signature(query, payload).toString('base64url')}`;
+}
+
+function parseCursor(query: string, cursor: string): { lastSeen: string; capitalized: boolean } {
+  const invalid = () =>
+    validationError('Use a continuation cursor from the preceding page of this search.');
+  const [payload, encodedSignature, ...extra] = cursor.split('.');
+  if (!payload || !encodedSignature || extra.length > 0) throw invalid();
+  const expected = signature(query, payload);
+  const received = Buffer.from(encodedSignature, 'base64url');
+  if (
+    received.length !== expected.length ||
+    !timingSafeEqual(received, expected) ||
+    received.toString('base64url') !== encodedSignature
+  )
+    throw invalid();
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch {
+    throw invalid();
+  }
+  const state = cursorSchema.safeParse(value);
+  if (!state.success) throw invalid();
+  const [lastSeen, capitalized] = state.data;
+  return { lastSeen, capitalized };
+}
+
+function identity(uri: string): string {
+  const path = documentPath(uri);
+  if (!path) throw serializationError('Finlex returned an invalid expression in the search page.');
+  return expressionKey(path);
+}
+
+/** Hydrate a page in JSON list order, keeping continuation independent of XML manifestations. */
+export async function searchDocuments(input: SearchInput, options: Options, signal: AbortSignal) {
+  const { type, title, statuteType, inForce } = options;
+  if (
+    input.start_year !== undefined &&
+    input.end_year !== undefined &&
+    input.start_year > input.end_year
+  ) {
+    throw validationError('start_year must be less than or equal to end_year.');
+  }
+  const limit = Math.min(input.limit, maximumLimit);
+  const notices =
+    input.limit > limit ? [`Requested limit ${input.limit} was clamped to ${limit}.`] : [];
+  const langAndVersion = `${input.language}@${type === statuteSlugs.consolidated ? 'latest' : ''}`;
+  const normalizedKeyword = options.keyword;
+  const query = JSON.stringify([
+    type,
+    langAndVersion,
+    input.start_year,
+    input.end_year,
+    input.published_since,
+    limit,
+    title,
+    normalizedKeyword,
+    statuteType,
+    inForce,
+  ]);
+  const state = input.cursor === undefined ? undefined : parseCursor(query, input.cursor);
+  const firstLetter = normalizedKeyword?.[Symbol.iterator]().next().value;
+  const capitalized =
+    normalizedKeyword && firstLetter && /^\p{Ll}$/u.test(firstLetter)
+      ? `${firstLetter.toUpperCase()}${normalizedKeyword.slice(firstLetter.length)}`
+      : undefined;
+  let keyword = state?.capitalized ? capitalized : normalizedKeyword;
+  const filters = {
+    limit,
+    langAndVersion,
+    sortBy: 'number',
+    startYear: input.start_year,
+    endYear: input.end_year,
+    publishedSince: input.published_since,
+    titleContains: title,
+    typeStatute: statuteType,
+    isInForce: inForce,
+    lastSeen: state?.lastSeen,
+  };
+  let listed = await listDocuments(type, { ...filters, keyword }, signal);
+  if (!state && options.capitalizeKeyword && listed.length === 0 && capitalized) {
+    listed = await listDocuments(type, { ...filters, keyword: capitalized }, signal);
+    if (listed.length > 0) {
+      keyword = capitalized;
+      notices.push('Finlex matched the keyword after capitalizing its first letter.');
+    }
+  }
+  if (listed.length === 0) return { rows: [], limit, notices };
+  if (listed.length > limit) {
+    throw serializationError('Finlex returned more expression rows than the requested page size.');
+  }
+  const last = listed.at(-1);
+  if (!last || (state && identity(last.akn_uri) === identity(state.lastSeen))) {
+    throw serializationError('Finlex search pagination did not advance.');
+  }
+  const next_cursor =
+    listed.length >= limit
+      ? makeCursor(query, last.akn_uri, keyword !== normalizedKeyword)
+      : undefined;
+  const unique = new Map<string, (typeof listed)[number]>();
+  for (const row of listed) {
+    const key = identity(row.akn_uri);
+    if (!key.slice(key.lastIndexOf('/') + 1).startsWith(`${input.language}@`)) {
+      throw serializationError('Finlex listed an expression in a different language.');
+    }
+    if (!unique.has(key)) unique.set(key, row);
+  }
+  const page = await pageDocuments(type, { ...filters, keyword }, signal);
+  const documents = new Map<string, (typeof page)[number]>();
+  for (const node of page) {
+    const key = identity(expressionUri(node));
+    if (!documents.has(key) || attr(first(node, 'FRBRformat'), 'value') === 'xml')
+      documents.set(key, node);
+  }
+  const rows = await Promise.all(
+    Array.from(unique, async ([key, row]) => {
+      const node = documents.get(key) ?? (await getDocument(row.akn_uri, signal));
+      if (!node) {
+        throw serializationError('Finlex listed an expression that could not be retrieved.', {
+          expression: row.akn_uri,
+        });
+      }
+      const status = input.published_since ? changeStatus.safeParse(row.status) : undefined;
+      return {
+        node,
+        ...(status?.success && status.data !== undefined && { change_status: status.data }),
+      };
+    }),
+  );
+  return { rows, limit, notices, ...(next_cursor && { next_cursor }) };
+}

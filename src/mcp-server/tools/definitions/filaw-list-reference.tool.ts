@@ -1,0 +1,199 @@
+/** Offline reference for supported Finlex identifiers, filters, and coverage. */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { credit } from '../../../services/finlex/document-metadata.js';
+import {
+  decisionSlugs,
+  languages,
+  proposalSlug,
+  provisionGrammar,
+  statuteAliases,
+  statuteCategories,
+  statuteSlugs,
+  statuteTypes,
+  translationSlug,
+} from '../../../services/finlex/vocabulary.js';
+
+const terms = z.array(
+  z
+    .object({
+      slug: z.string().describe('Finlex filter or category slug.'),
+      label: z.string().describe('Finnish term.'),
+    })
+    .describe('One Finlex slug and its Finnish label.'),
+);
+const markers = z.array(z.string());
+
+/** List the vocabulary and retrieval rules used by the Finlex tools. */
+export const listReferenceTool = tool('filaw_list_reference', {
+  title: 'List Finlex Reference',
+  description:
+    'List supported Finlex collections, statute filters, citation and provision formats, version labels, and search and coverage rules. Use this to check abbreviations, court types, or historical coverage before a lookup.',
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  input: z.object({}),
+  output: z.object({
+    languages: z.array(z.enum(languages)).describe('Supported source languages.'),
+    collections: z
+      .array(
+        z
+          .object({
+            selector: z.string().describe('Document or tool collection name.'),
+            family: z.enum(['act', 'doc']).describe('Finlex act or document family.'),
+            slug: z.string().describe('Finlex collection slug.'),
+            court: z.enum(['KKO', 'KHO']).optional().describe('Court for decision collections.'),
+          })
+          .describe('One Finlex collection.'),
+      )
+      .describe('Supported Finlex collections and court/type combinations.'),
+    statute_types: terms.describe('Statute type filters, including Finnish aliases.'),
+    statute_categories: terms.describe('Known Statute Book categories.'),
+    numbering: z
+      .array(
+        z
+          .object({
+            kind: z.string().describe('Document or identifier kind.'),
+            example: z.string().describe('Example selector.'),
+            rule: z.string().describe('Number format.'),
+          })
+          .describe('Numbering rules for one identifier kind.'),
+      )
+      .describe('Document numbers and version labels.'),
+    provision_grammar: z
+      .object({
+        chapter: markers.describe('Chapter markers.'),
+        section: markers.describe('Section markers.'),
+        subsection: markers.describe('Subsection markers.'),
+        item: markers.describe('Item markers.'),
+        examples: markers.describe('Valid provision selectors.'),
+      })
+      .describe('Finnish, Swedish, and compact provision address syntax.'),
+    abbreviations: z
+      .array(
+        z
+          .object({
+            abbreviation: z.string().describe('Act abbreviation.'),
+            aliases: z.array(z.string()).describe('Accepted inflected forms.'),
+            number: z.string().describe('Canonical statute number.'),
+          })
+          .describe('One recognized act abbreviation.'),
+      )
+      .describe('Server-maintained abbreviations and inflections.'),
+    ecli: z
+      .array(
+        z
+          .object({
+            court: z.enum(['KKO', 'KHO']).describe('ECLI court code.'),
+            pattern: z.string().describe('Accepted ECLI form.'),
+            slug: z.string().describe('Finlex precedent collection.'),
+          })
+          .describe('Numeric Finnish ECLI form for one court.'),
+      )
+      .describe('Mappings from numeric Finnish ECLIs to precedents.'),
+    search: z
+      .object({
+        keywords: z.string().describe('Keyword matching and recovery.'),
+        order: z.string().describe('Search result order.'),
+        cursor: z.string().describe('Continuation and availability of totals.'),
+      })
+      .describe('Search behavior across tools.'),
+    coverage: z
+      .array(z.string())
+      .describe('Coverage limits and interpretation of source versions.'),
+    errors: z.array(z.string()).describe('Finlex miss, availability, and request error behavior.'),
+    source: z.string().describe('Source and licensing attribution.'),
+  }),
+  handler() {
+    return {
+      languages: [...languages],
+      collections: [
+        ...Object.entries(statuteSlugs).map(([selector, slug]) => ({
+          selector,
+          slug,
+          family: 'act' as const,
+        })),
+        { selector: 'statute_translation', family: 'act' as const, slug: translationSlug },
+        { selector: 'government_proposal', family: 'doc' as const, slug: proposalSlug },
+        ...(['KKO', 'KHO'] as const).flatMap((court) =>
+          Object.entries(decisionSlugs[court]).map(([selector, slug]) => ({
+            selector,
+            slug,
+            court,
+            family: 'doc' as const,
+          })),
+        ),
+      ],
+      statute_types: [...statuteTypes],
+      statute_categories: [...statuteCategories],
+      numbering: [
+        {
+          kind: 'statute',
+          example: '55/2001',
+          rule: 'Number/year. L selects consolidated text, and SK selects the Statute Book text.',
+        },
+        {
+          kind: 'legacy statute',
+          example: '39-001/1889',
+          rule: 'Retain the suffix when a bare number can select several records.',
+        },
+        {
+          kind: 'government proposal',
+          example: 'HE 157/2000',
+          rule: 'HE followed by number/year.',
+        },
+        {
+          kind: 'precedent',
+          example: 'KKO:2024:12',
+          rule: 'Court, year, and number separated by colons or spaces.',
+        },
+        {
+          kind: 'legacy precedent',
+          example: 'KKO:1975:I-1',
+          rule: 'The Roman series is part of the pre-1980 KKO number. KKO 1975 I 1 is also accepted.',
+        },
+        {
+          kind: 'consolidated expression',
+          example: '20240248',
+          rule: 'YYYYNNNN identifies the adoption snapshot, here amendment 248/2024. Select it exactly with version or ask for effective text with asof.',
+        },
+      ],
+      provision_grammar: {
+        chapter: [...provisionGrammar.chapter],
+        section: [...provisionGrammar.section],
+        subsection: [...provisionGrammar.subsection],
+        item: [...provisionGrammar.item],
+        examples: [...provisionGrammar.examples],
+      },
+      abbreviations: statuteAliases.map(({ abbreviation, aliases, number }) => ({
+        abbreviation,
+        aliases: [...aliases],
+        number,
+      })),
+      ecli: (['KKO', 'KHO'] as const).map((court) => ({
+        court,
+        pattern: `ECLI:FI:${court}:YYYY:N`,
+        slug: decisionSlugs[court].precedent,
+      })),
+      search: {
+        keywords:
+          'Finlex keywords are exact labels. Find a label on a related document. Decision searches also try initial capitalization if the lowercase query is empty.',
+        order: 'Pages run oldest first by year and number.',
+        cursor:
+          'Pass next_cursor back with the same search inputs. A short page ends the list. Finlex supplies no total.',
+      },
+      coverage: [
+        'Each consolidated statute and language has its own first served version. Dated wording depends on available snapshots and commencement evidence.',
+        'Consolidated snapshots may contain adopted wording before its effective date. Statute Book expressions carry enacted wording.',
+        'Finlex publishes KKO summaries before 1980 and full decision text from 1980.',
+        'The KHO decision summary archive starts in 1946.',
+        'Foreign-language translations are PDFs and can reflect an earlier amendment than the original Finnish or Swedish text.',
+        'Search covers document metadata and exact keywords. Finlex provides no full-text search through this API.',
+      ],
+      errors: [
+        'An empty list is a successful search. A missing document expression can return HTTP 404.',
+        'A missing supported list route is a service availability error.',
+        'A rejected filter can return an XML error even when list results are otherwise JSON.',
+      ],
+      source: credit,
+    };
+  },
+});

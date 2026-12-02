@@ -1,0 +1,174 @@
+/**
+ * @fileoverview Ordered Akoma Ntoso elements and legal text as published by Finlex.
+ * @module services/finlex/xml
+ */
+import { serializationError } from '@cyanheads/mcp-ts-core/errors';
+import { DOMParser, type Element, type Node, onWarningStopParsing } from '@xmldom/xmldom';
+
+const finlexNamespace = 'http://data.finlex.fi/schema/finlex';
+const aknNamespace = 'http://docs.oasis-open.org/legaldocml/ns/akn/3.0';
+const apiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
+
+/** Direct AKN children in reading order. Namespace prefixes need not be stable. */
+export function children(node: Element | undefined, tag?: string): Element[] {
+  if (!node) return [];
+  return Array.from(node.children).filter((child) => !tag || child.localName === tag);
+}
+
+/** Descendants with the given local name, including Finlex metadata extensions. */
+export function desc(node: Element | undefined, tag: string): Element[] {
+  return node ? Array.from(node.getElementsByTagNameNS('*', tag)) : [];
+}
+
+/** First matching descendant in document order. */
+export function first(node: Element | undefined, tag: string): Element | undefined {
+  return node?.getElementsByTagNameNS('*', tag).item(0) ?? undefined;
+}
+
+/** Read a plain attribute or a Finlex extension attribute by namespace. */
+export function attr(node: Element | undefined, name: string): string | undefined {
+  if (!node) return undefined;
+  return (
+    (name.startsWith('finlex:')
+      ? node.getAttributeNS(finlexNamespace, name.slice(7))
+      : node.getAttribute(name)) ?? undefined
+  );
+}
+
+/** Inline text with XML indentation folded into spaces. */
+export function plain(node: Element | undefined): string {
+  return (node?.textContent ?? '').replace(/[\t\r\n ]+/gu, ' ').trim();
+}
+
+/** Parse the single expression or the full sequence of manifestations in an AknXmlList. */
+export function parseDocuments(xml: string): Element[] {
+  if (/<!DOCTYPE\s/iu.test(xml))
+    throw serializationError('Unexpected document type declaration in Finlex XML.', {
+      reason: 'invalid_finlex_xml',
+    });
+  let root: Element | null;
+  try {
+    root = new DOMParser({ locator: false, onError: onWarningStopParsing }).parseFromString(
+      xml,
+      'application/xml',
+    ).documentElement;
+  } catch (cause) {
+    throw serializationError(
+      'Finlex returned malformed XML.',
+      { reason: 'invalid_finlex_xml' },
+      { cause },
+    );
+  }
+  if (!root)
+    throw serializationError('Finlex returned an empty XML document.', {
+      reason: 'invalid_finlex_xml',
+    });
+  const results = children(root, 'Results')[0];
+  const wrappers = root.localName === 'AknXmlList' && results ? children(results) : [root];
+  return wrappers.map((wrapper) => {
+    const document = children(wrapper)[0];
+    if (
+      wrapper.localName !== 'akomaNtoso' ||
+      wrapper.namespaceURI !== aknNamespace ||
+      !document?.localName ||
+      !['act', 'doc', 'judgment'].includes(document.localName)
+    ) {
+      throw serializationError('Finlex returned an unrecognized legal document.', {
+        reason: 'invalid_finlex_xml',
+      });
+    }
+    return document;
+  });
+}
+
+/** The expression URI identifies the language and adopted version. */
+export function expressionUri(node: Element): string {
+  const value = attr(first(first(node, 'FRBRExpression'), 'FRBRuri'), 'value');
+  if (!value)
+    throw serializationError('Finlex omitted the expression identifier.', {
+      reason: 'missing_expression_uri',
+    });
+  return value;
+}
+
+/** Resolve AKN references and media without following links in source documents. */
+export function sourceLink(href: string, expression: string): string | undefined {
+  const route = (path: string) => path.replace('/akn/fi/judgment/', '/akn/fi/doc/');
+  let url: URL;
+  try {
+    if (href.startsWith('/akn/fi/')) url = new URL(apiBase + route(href));
+    else {
+      const base = apiBase + route(expression);
+      url = new URL(href, href.startsWith('#') ? base : base + '/');
+    }
+  } catch {
+    return undefined;
+  }
+  return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+    ? url.href
+    : undefined;
+}
+
+function element(node: Node): node is Element {
+  return node.nodeType === 1;
+}
+
+const blocks = new Set([
+  'p',
+  'block',
+  'tblock',
+  'hcontainer',
+  'content',
+  'section',
+  'chapter',
+  'paragraph',
+  'subparagraph',
+  'intro',
+  'wrapUp',
+  'li',
+  'tr',
+  'introduction',
+  'background',
+  'arguments',
+  'motivation',
+  'decision',
+]);
+
+/** Preserve mixed-content order, numbered structures, emphasis and source references. */
+export function markdown(node: Element | undefined, expression: string): string {
+  function render(current: Node): string {
+    if (!element(current))
+      return current.nodeType === 3 || current.nodeType === 4
+        ? (current.nodeValue ?? '').replace(/[\t\n\r ]+/gu, ' ')
+        : '';
+    const tag = current.localName;
+    const content = Array.from(current.childNodes, render).join('');
+    const inner = content.trim();
+    if (tag === 'br') return '\n';
+    if (tag === 'i' || tag === 'em') return inner ? `*${inner}*` : '';
+    if (tag === 'b' || tag === 'strong') return inner ? `**${inner}**` : '';
+    if (tag === 'ref' || tag === 'a' || tag === 'img') {
+      const href = attr(current, tag === 'img' ? 'src' : 'href');
+      const target = href && sourceLink(href, expression);
+      const label = inner || attr(current, 'alt') || href || '';
+      return target
+        ? `${tag === 'img' ? '!' : ''}[${label.replace(/[\\[\]]/gu, '\\$&')}](<${target}>)`
+        : label;
+    }
+    if (tag === 'subsection') {
+      const parent = current.parentNode;
+      const position =
+        parent && element(parent) ? children(parent, 'subsection').indexOf(current) + 1 : 0;
+      return `\n\n${position && !children(current, 'num').length ? `(${position}) ` : ''}${inner}\n\n`;
+    }
+    if (tag === 'heading' || tag === 'num') return `\n\n${inner}\n\n`;
+    if (tag === 'td' || tag === 'th') return `${inner}  `;
+    return tag && blocks.has(tag) ? `\n\n${inner}\n\n` : content;
+  }
+  return node
+    ? render(node)
+        .replace(/ *\n */gu, '\n')
+        .replace(/\n{3,}/gu, '\n\n')
+        .trim()
+    : '';
+}
