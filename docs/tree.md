@@ -1,6 +1,6 @@
 # finland-law-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:40:40
+Generated on: 2026-12-02 11:58:16
 
 ```text
 finland-law-mcp-server/
@@ -25,6 +25,7 @@ finland-law-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
