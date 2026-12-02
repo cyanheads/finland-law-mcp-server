@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "finland-law-mcp-server",
+  "version": "0.1.0",
+  "description": "Read Finnish statutes, amendments, court decisions, and government proposals from Finlex via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/finland-law-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/finland-law-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "finlex", "finland", "law"]
+}

@@ -1,0 +1,9 @@
+{
+  "finland-law-mcp-server": {
+    "command": "npx",
+    "args": ["-y", "@cyanheads/finland-law-mcp-server"],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
