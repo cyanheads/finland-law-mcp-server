@@ -24,6 +24,75 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('Decision reads', () => {
+  it('keeps literal Markdown punctuation distinct from published AKN formatting', async () => {
+    const path = `${courtRoot}/2024/85/fin@`;
+    const uri = path.replace('/doc/', '/judgment/');
+    const statute = '/akn/fi/act/statute/2001/55/fin@';
+    const body = `<judgmentBody><motivation>
+      <p>Kirjaimelliset *sanat*, [laki](example) ja &lt;merkintä&gt; sekä <i>kursiivi</i>.</p>
+      <block><p># Teksti</p><p>1. Kohta</p><p>--- Näytetty viiva</p>
+        <p><b>Vahva</b> <ref href="${statute}">laki [1]</ref> <img src="kuva(1).png" alt="Kuva [1]"/></p>
+      </block>
+    </motivation></judgmentBody>`;
+    http.route({ match: base + path, respond: new Response(expression(uri, body)) });
+    const run = await runToolContract(getDecisionTool, { decisions: ['KKO:2024:85'] });
+    expectTextParity(run);
+    const row = getDecisionTool.output.parse(run.structuredContent).decisions[0];
+    if (row?.status !== 'found') throw new Error('Expected a published decision');
+    expect(row.sections).toEqual([
+      {
+        name: 'motivation',
+        text: [
+          String.raw`Kirjaimelliset \*sanat\*, \[laki\](example) ja \<merkintä\> sekä *kursiivi*.`,
+          String.raw`\# Teksti`,
+          String.raw`1\. Kohta`,
+          '--- Näytetty viiva',
+          String.raw`**Vahva** [laki \[1\]](<${base + statute}>) ![Kuva \[1\]](<${base + path}/kuva(1).png>)`,
+        ].join('\n\n'),
+      },
+    ]);
+  });
+
+  it('keeps cited wording and source links without fetching statute expressions or lists', async () => {
+    const path = `${courtRoot}/2024/83/fin@`;
+    const expressionUri = path.replace('/doc/', '/judgment/');
+    const original = '/akn/fi/act/statute/2001/55/fin@';
+    const criminalCode = '/akn/fi/act/statute-consolidated/1889/39-001/fin@latest';
+    http.route({
+      match: base + path,
+      respond: new Response(
+        expression(
+          expressionUri,
+          `<judgmentBody><introduction>
+        <block><p>UK 10 luku 6 §</p><p>UK 10:6</p><p>rL 21 luku 1 §</p><p>39/1889 21:1</p></block>
+        <p>55/2001 1 §</p>
+        <p><ref href="${original}">55/2001 1 §</ref></p>
+        <p>55/2001 1 §</p>
+        <p>55/2001 2 §</p>
+        <p>39-001/1889 21:1</p>
+        <p>SK 55/2001 7:3</p>
+      </introduction></judgmentBody>`,
+        ),
+      ),
+    });
+    const run = await runToolContract(getDecisionTool, { decisions: ['KKO:2024:83'] });
+    expectTextParity(run);
+    expect(http.calls).toHaveLength(1);
+    const row = getDecisionTool.output.parse(run.structuredContent).decisions[0];
+    if (row?.status !== 'found') throw new Error('Expected a published decision');
+    expect(row.cited_provisions).toEqual([
+      { text: 'UK 10 luku 6 §' },
+      { text: 'UK 10:6' },
+      { text: 'rL 21 luku 1 §', url: base + criminalCode },
+      { text: '39/1889 21:1' },
+      { text: '55/2001 1 §', url: base + original },
+      { text: '55/2001 2 §', url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest` },
+      { text: '39-001/1889 21:1', url: base + criminalCode },
+      { text: 'SK 55/2001 7:3', url: base + original },
+    ]);
+    expect(row.headnote).toContain(`[55/2001 1 §](<${base + original}>)`);
+  });
+
   it.each([
     { number: '70', alias: undefined },
     { number: '71', alias: 'Ecli:FI:kko:2022:71' },

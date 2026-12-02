@@ -50,6 +50,18 @@ export const statuteAliases = [
   { abbreviation: 'OYL', aliases: ['osakeyhtiölain'], number: '624/2006' },
 ] as const;
 
+const canonicalStatutes = new Map<string, string>();
+for (const { abbreviation, aliases, number } of statuteAliases) {
+  for (const selector of [number, abbreviation, ...aliases]) {
+    canonicalStatutes.set(selector.toLowerCase(), number);
+  }
+}
+
+/** Find a vetted statute identity using a curated number, abbreviation, or inflected title. */
+export function knownStatuteNumber(selector: string): string | undefined {
+  return canonicalStatutes.get(selector.trim().toLowerCase());
+}
+
 /** Provision markers shared by the parser and reference output. */
 export const provisionGrammar = {
   chapter: ['luku', 'luvun', 'kap.'],

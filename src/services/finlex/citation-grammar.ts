@@ -12,17 +12,22 @@ const courtPattern = new RegExp(
   String.raw`^(${courtNames})(?:\s*:\s*|\s+)(?!0000)(\d{4})(?:\s*:\s*|\s+)(?:(I{1,3})(?:\s*-\s*|\s+))?(\d+)$`,
   'i',
 );
-const identifier = String.raw`[1-9]\d*(?:\s*[a-z])?`;
-const normalizeIdentifier = (input: string) => input.replace(/\s+/g, '').toLowerCase();
+/** Shared regex source for a positive chapter or section identifier with an optional suffix. */
+export const provisionIdentifier = String.raw`[1-9]\d*(?:\s*[a-z])?`;
+
+/** Canonicalize spacing and case without changing the identifier itself. */
+export function normalizeIdentifier(input: string): string {
+  return input.replace(/\s+/gu, '').toLowerCase();
+}
 const markers = (values: readonly string[]) =>
   values.map((value) => value.replace('.', String.raw`\.?`)).join('|');
 const addressSuffix = String.raw`(?:\s+(?<subsection>[1-9]\d*)\s*(?:${markers(provisionGrammar.subsection)}))?(?:\s+(?<item>[1-9]\d*)\s*(?:${markers(provisionGrammar.item)}))?`;
 const writtenAddress = new RegExp(
-  String.raw`^(?:(?<chapter>${identifier})\s+(?:${markers(provisionGrammar.chapter)})\s+)?(?<section>${identifier})\s*§${addressSuffix}$`,
+  String.raw`^(?:(?<chapter>${provisionIdentifier})\s+(?:${markers(provisionGrammar.chapter)})\s+)?(?<section>${provisionIdentifier})\s*§${addressSuffix}$`,
   'iu',
 );
 const compactAddress = new RegExp(
-  String.raw`^(?:(?<chapter>${identifier})\s*:\s*)?(?<section>${identifier})$`,
+  String.raw`^(?:(?<chapter>${provisionIdentifier})\s*:\s*)?(?<section>${provisionIdentifier})$`,
   'iu',
 );
 

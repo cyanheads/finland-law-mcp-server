@@ -6,16 +6,14 @@
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import { documentPath, getDocument, listDocuments } from './client.js';
+import { finlexApiBase } from './routes.js';
+import type { Language } from './vocabulary.js';
 import { attr, children, desc, expressionUri, first, markdown, plain } from './xml.js';
 
-export type StatuteLanguage = 'fin' | 'swe';
-
-const api = 'https://opendata.finlex.fi/finlex/avoindata/v1';
-export const finlexCredit =
-  'Lähde: Finlex, oikeusministeriö / Oikeusrekisterikeskus, CC BY 4.0. This server reformats Finlex material.';
+const helsinkiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Helsinki' });
 
 export function helsinkiToday(): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Helsinki' }).format(new Date());
+  return helsinkiDate.format(new Date());
 }
 
 export function statuteLabel(uri: string): string | undefined {
@@ -30,7 +28,7 @@ export function statuteWork(uri: string): string {
   return uri.slice(0, uri.lastIndexOf('/'));
 }
 
-export function originalReference(work: string, language: StatuteLanguage, number: string) {
+export function originalReference(work: string, language: Language, number: string) {
   const uri = `${work.replace('/statute-consolidated/', '/statute/')}/${language}@`;
   return { statute: number, collection: 'as_enacted' as const, language, uri };
 }
@@ -113,7 +111,7 @@ export function statuteBasics(doc: Element) {
 
 export function sourceLinks(doc: Element) {
   const uri = expressionUri(doc);
-  return { akn: `${api}${uri}/main.akn`, pdf: `${api}${uri}/main.pdf` };
+  return { akn: `${finlexApiBase}${uri}/main.akn`, pdf: `${finlexApiBase}${uri}/main.pdf` };
 }
 
 /** The original commencement section/chapter and each later amendment block. */
@@ -280,7 +278,7 @@ export function amendmentRows(doc: Element) {
 export async function statuteReferences(
   doc: Element,
   work: string,
-  language: StatuteLanguage,
+  language: Language,
   signal: AbortSignal,
 ) {
   const uri = expressionUri(doc);
@@ -294,7 +292,7 @@ export async function statuteReferences(
           ? [
               {
                 uri: expression,
-                url: `${api}${expression}/${path}`,
+                url: `${finlexApiBase}${expression}/${path}`,
                 published: attr(first(node, 'datePublished'), 'date'),
               },
             ]
@@ -327,14 +325,13 @@ export async function statuteReferences(
     translationUris.map(async (translationUri) => {
       const translation = await getDocument(translationUri, signal);
       const label = statuteLabel(translationUri);
+      const translated = first(translation, 'dateTranslated');
       return {
         uri: translationUri,
         language: /\/([a-z]{3})@/.exec(translationUri)?.[1],
-        translated:
-          attr(first(translation, 'dateTranslated'), 'date') ??
-          (plain(first(translation, 'dateTranslated')) || undefined),
+        translated: attr(translated, 'date') ?? (plain(translated) || undefined),
         last_amendment: label && actNumber(label),
-        url: `${api}${translationUri}/main.pdf`,
+        url: `${finlexApiBase}${translationUri}/main.pdf`,
       };
     }),
   );

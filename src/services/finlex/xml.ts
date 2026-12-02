@@ -4,10 +4,10 @@
  */
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { DOMParser, type Element, type Node, onWarningStopParsing } from '@xmldom/xmldom';
+import { finlexApiBase } from './routes.js';
 
 const finlexNamespace = 'http://data.finlex.fi/schema/finlex';
 const aknNamespace = 'http://docs.oasis-open.org/legaldocml/ns/akn/3.0';
-const apiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 
 /** Direct AKN children in reading order. Namespace prefixes need not be stable. */
 export function children(node: Element | undefined, tag?: string): Element[] {
@@ -96,9 +96,9 @@ export function sourceLink(href: string, expression: string): string | undefined
   const route = (path: string) => path.replace('/akn/fi/judgment/', '/akn/fi/doc/');
   let url: URL;
   try {
-    if (href.startsWith('/akn/fi/')) url = new URL(apiBase + route(href));
+    if (href.startsWith('/akn/fi/')) url = new URL(finlexApiBase + route(href));
     else {
-      const base = apiBase + route(expression);
+      const base = finlexApiBase + route(expression);
       url = new URL(href, href.startsWith('#') ? base : base + '/');
     }
   } catch {
@@ -134,12 +134,18 @@ const blocks = new Set([
   'decision',
 ]);
 
+function literalMarkdown(text: string): string {
+  return text
+    .replace(/[\\!*_~`|[\]<>]/gu, '\\$&')
+    .replace(/&(?=(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z\d]*);)/gu, '\\&');
+}
+
 /** Preserve mixed-content order, numbered structures, emphasis and source references. */
 export function markdown(node: Element | undefined, expression: string): string {
   function render(current: Node): string {
     if (!element(current))
       return current.nodeType === 3 || current.nodeType === 4
-        ? (current.nodeValue ?? '').replace(/[\t\n\r ]+/gu, ' ')
+        ? literalMarkdown((current.nodeValue ?? '').replace(/[\t\n\r ]+/gu, ' '))
         : '';
     const tag = current.localName;
     const content = Array.from(current.childNodes, render).join('');
@@ -150,10 +156,8 @@ export function markdown(node: Element | undefined, expression: string): string 
     if (tag === 'ref' || tag === 'a' || tag === 'img') {
       const href = attr(current, tag === 'img' ? 'src' : 'href');
       const target = href && sourceLink(href, expression);
-      const label = inner || attr(current, 'alt') || href || '';
-      return target
-        ? `${tag === 'img' ? '!' : ''}[${label.replace(/[\\[\]]/gu, '\\$&')}](<${target}>)`
-        : label;
+      const label = inner || literalMarkdown(attr(current, 'alt') || href || '');
+      return target ? `${tag === 'img' ? '!' : ''}[${label}](<${target}>)` : label;
     }
     if (tag === 'subsection') {
       const parent = current.parentNode;
@@ -165,10 +169,16 @@ export function markdown(node: Element | undefined, expression: string): string 
     if (tag === 'td' || tag === 'th') return `${inner}  `;
     return tag && blocks.has(tag) ? `\n\n${inner}\n\n` : content;
   }
+  // Block markers are only meaningful once XML layout has established Markdown line starts.
   return node
     ? render(node)
         .replace(/ *\n */gu, '\n')
         .replace(/\n{3,}/gu, '\n\n')
         .trim()
+        .replace(
+          /^(#{1,6}(?=[ \t]|$)|[+-](?=[ \t]|$)|=(?==*$)|-(?=(?:[ \t]*-)+[ \t]*$))/gmu,
+          '\\$&',
+        )
+        .replace(/^(\d{1,9})([.)])(?=[ \t]|$)/gmu, '$1\\$2')
     : '';
 }

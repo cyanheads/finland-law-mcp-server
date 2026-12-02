@@ -8,6 +8,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from '@cyanheads/mcp-ts-core';
 import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { documentPath, getDocument, listDocuments, pageDocuments } from './client.js';
+import { isOversizedResponse } from './request.js';
 import { expressionKey } from './routes.js';
 import { languages, statuteSlugs } from './vocabulary.js';
 import { attr, expressionUri, first } from './xml.js';
@@ -203,7 +204,14 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     }
     if (!unique.has(key)) unique.set(key, row);
   }
-  const page = await pageDocuments(type, { ...filters, keyword }, signal);
+  const page = await pageDocuments(type, { ...filters, keyword }, signal).catch(
+    (error: unknown) => {
+      signal.throwIfAborted();
+      if (!isOversizedResponse(error)) throw error;
+      // The JSON list already supplies the full page membership and continuation.
+      return [];
+    },
+  );
   const documents = new Map<string, (typeof page)[number]>();
   for (const node of page) {
     const key = identity(expressionUri(node));

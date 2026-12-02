@@ -7,6 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import {
   parseDecisionCitation,
+  parseNumberYear,
   parseStatuteCitation,
 } from '../../../services/finlex/citation-grammar.js';
 import { getDocument } from '../../../services/finlex/client.js';
@@ -15,8 +16,13 @@ import {
   decisionSummary,
   decisionSummarySchema,
 } from '../../../services/finlex/document-metadata.js';
-import { resolveStatute } from '../../../services/finlex/identity.js';
-import { decisionSlugs, type Language, languages } from '../../../services/finlex/vocabulary.js';
+import {
+  decisionSlugs,
+  knownStatuteNumber,
+  type Language,
+  languages,
+  statuteSlugs,
+} from '../../../services/finlex/vocabulary.js';
 import {
   attr,
   children,
@@ -58,31 +64,37 @@ const citationSchema = z
     url: z.string().optional().describe('Resolved Finlex link when available.'),
   })
   .describe('One provision cited in the headnote.');
-async function citations(
-  intro: Element | undefined,
-  uri: string,
-  language: Language,
-  signal: AbortSignal,
-) {
+function citations(intro: Element | undefined, uri: string, language: Language) {
   const items = new Map<string, z.infer<typeof citationSchema>>();
   for (const p of desc(intro, 'p')) {
     const text = plain(p);
-    if (!text.includes('§')) continue;
     for (const ref of desc(p, 'ref')) {
       const label = plain(ref);
       const href = attr(ref, 'href');
-      if (label && href) items.set(label, { text: label, url: sourceLink(href, uri) });
+      if (!label || !href || !(text.includes('§') || parseStatuteCitation(label)?.address))
+        continue;
+      const url = sourceLink(href, uri);
+      if (url) items.set(label, { text: label, url });
     }
     // Finlex also publishes unlinked citations in standalone headnote paragraphs.
-    if (!/[.!?](?:\s|$)/u.test(text.replace(/\b(?:mom|kap)\./giu, ''))) {
-      const parsed = parseStatuteCitation(text);
-      const row: z.infer<typeof citationSchema> = { text };
-      if (parsed?.address) {
-        const match = await resolveStatute(parsed.statute, parsed.collection, language, signal);
-        if (match.status === 'found') row.url = sourceLink(match.uri, uri);
+    if (items.has(text) || /[.!?](?:\s|$)/u.test(text.replace(/\b(?:mom|kap)\./giu, ''))) continue;
+    const citation = parseStatuteCitation(text);
+    if (!citation?.address && !text.includes('§')) continue;
+    const row: z.infer<typeof citationSchema> = { text };
+    if (citation?.address) {
+      const known = knownStatuteNumber(citation.statute);
+      const id = parseNumberYear(known ?? citation.statute);
+      // A bare legacy number can denote multiple distinct instruments.
+      if (id && (known || id.number.includes('-'))) {
+        const slug = statuteSlugs[citation.collection];
+        const suffix = citation.collection === 'consolidated' ? 'latest' : '';
+        row.url = sourceLink(
+          `/akn/fi/act/${slug}/${id.year}/${id.number}/${language}@${suffix}`,
+          uri,
+        );
       }
-      items.set(text, row);
     }
+    items.set(text, row);
   }
   return [...items.values()];
 }
@@ -218,7 +230,7 @@ export const getDecisionTool = tool('filaw_get_decision', {
           selector,
           collection: type,
           headnote: intro ? markdown(intro, summary.uri) : undefined,
-          cited_provisions: await citations(intro, summary.uri, language, ctx.signal),
+          cited_provisions: citations(intro, summary.uri, language),
           sections: published.filter((row) => !requested || requested.has(row.name)),
           missing_sections: (sections ?? []).filter(
             (name) => !published.some((row) => row.name === name),

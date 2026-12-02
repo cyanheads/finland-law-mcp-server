@@ -169,7 +169,7 @@ function sameWording(node: Element, candidate: Element, expression: string): boo
 /** A single request shares its parsed predecessors between all selected paths. */
 export function statuteHistory(
   latest: Snapshot,
-  labels: string[],
+  labels: readonly string[],
   asof: string | undefined,
   signal: AbortSignal,
 ) {

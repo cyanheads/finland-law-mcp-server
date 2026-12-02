@@ -5,9 +5,9 @@ import type { Element } from '@xmldom/xmldom';
 import { parseNumberYear } from './citation-grammar.js';
 import { documentPath, getDocument, listDocuments } from './client.js';
 import {
+  knownStatuteNumber,
   type Language,
   type StatuteCollection,
-  statuteAliases,
   statuteSlugs,
 } from './vocabulary.js';
 import { expressionUri, first, plain } from './xml.js';
@@ -21,11 +21,6 @@ type Resolution =
   | Found
   | { status: 'ambiguous'; candidates: Candidate[]; guidance: string }
   | { status: 'not_found'; found: false; guidance: string };
-
-const aliases = new Map<string, string>();
-for (const { abbreviation, aliases: forms, number } of statuteAliases) {
-  for (const form of [abbreviation, ...forms]) aliases.set(form.toLowerCase(), number);
-}
 
 /** Return the title recorded in a Finlex XML document, where supplied. */
 export function documentTitle(doc: Element): string | undefined {
@@ -43,7 +38,7 @@ export async function resolveStatute(
   const langAndVersion = `${language}@${collection === 'consolidated' ? 'latest' : ''}`;
   const selector = statute.trim();
   const normalized = selector.toLowerCase();
-  const id = parseNumberYear(aliases.get(normalized) ?? selector);
+  const id = parseNumberYear(knownStatuteNumber(selector) ?? selector);
   const matches = new Map<string, Found>();
   let exact: Found | undefined;
   if (id) {

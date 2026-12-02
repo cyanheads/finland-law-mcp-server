@@ -2,7 +2,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
@@ -101,8 +101,11 @@ function snapshot(uri: string, amended = false) {
 describe('Finlex statute contracts', () => {
   let http: ReturnType<typeof stubFinlex>;
 
-  beforeEach(() => {
+  beforeAll(() => {
     vi.setSystemTime(new Date('2025-06-14T22:00:00Z'));
+  });
+
+  beforeEach(() => {
     http = stubFinlex([
       { match: `${base}${work}/fin@latest`, respond: snapshot(latest, true) },
       { match: base + latest, respond: snapshot(latest, true) },
@@ -145,7 +148,6 @@ describe('Finlex statute contracts', () => {
 
   afterEach(() => {
     http.restore();
-    vi.useRealTimers();
   });
 
   it('reconstructs a section from independently dated items and preserves selector order', async () => {

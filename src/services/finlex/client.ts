@@ -5,8 +5,8 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
-import type { Element } from '@xmldom/xmldom';
-import { request } from './request.js';
+import { DOMImplementation, type Element } from '@xmldom/xmldom';
+import { request, responseLimits } from './request.js';
 import { collectionUrl, documentPath, documentUrl, expressionKey, type Filters } from './routes.js';
 import { attr, desc, expressionUri, first, parseDocuments } from './xml.js';
 
@@ -14,6 +14,7 @@ export { documentPath } from './routes.js';
 
 const listSchema = z.array(z.object({ akn_uri: z.string(), status: z.string().optional() }));
 const maxCacheEntries = 64;
+const maxCachedSourceBytes = 24 * 1024 * 1024;
 const cacheTtlMs = 600_000;
 
 interface CachedDocument {
@@ -21,19 +22,12 @@ interface CachedDocument {
   identity: string;
   node: Element;
   pdf: boolean;
+  sourceBytes: number;
 }
 
 const documents = new Map<string, CachedDocument>();
 const latest = new Map<string, { key: string; expiresAt: number }>();
-
-function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
-  map.delete(key);
-  map.set(key, value);
-  for (const oldest of map.keys()) {
-    if (map.size <= maxCacheEntries) break;
-    map.delete(oldest);
-  }
-}
+let cachedSourceBytes = 0;
 
 function readCache(path: string): Element | undefined {
   const now = Date.now();
@@ -45,11 +39,17 @@ function readCache(path: string): Element | undefined {
   }
   const entry = documents.get(key);
   if (!entry || entry.expiresAt <= now) return undefined;
-  remember(documents, key, entry);
+  documents.delete(key);
+  documents.set(key, entry);
   return entry.node;
 }
 
-function rememberDocument(key: string, node: Element, alias?: string): Element {
+function rememberDocument(
+  key: string,
+  node: Element,
+  sourceBytes: number,
+  options: { alias?: string | undefined; fromPage?: boolean } = {},
+): Element {
   const date = desc(first(node, 'FRBRExpression'), 'FRBRdate').find(
     (element) => attr(element, 'name') === 'dateConsolidated',
   );
@@ -58,12 +58,33 @@ function rememberDocument(key: string, node: Element, alias?: string): Element {
   const expiresAt = Date.now() + cacheTtlMs;
   const cached = documents.get(key);
   // An XML manifestation contains the body and metadata of a matching PDF manifestation.
-  const entry =
-    cached?.identity === identity && !cached.pdf && pdf && cached.expiresAt > Date.now()
-      ? cached
-      : { identity, node, pdf, expiresAt };
-  remember(documents, key, entry);
-  if (alias) remember(latest, alias, { key, expiresAt });
+  const preferCachedXml =
+    cached?.identity === identity && !cached.pdf && pdf && cached.expiresAt > Date.now();
+  let retained = node;
+  if (!preferCachedXml && options.fromPage) {
+    const owner = new DOMImplementation().createDocument(null, '');
+    retained = owner.importNode(node, true);
+    owner.appendChild(retained);
+  }
+  const entry = preferCachedXml
+    ? cached
+    : { identity, node: retained, pdf, expiresAt, sourceBytes };
+  documents.delete(key);
+  cachedSourceBytes += entry.sourceBytes - (cached?.sourceBytes ?? 0);
+  documents.set(key, entry);
+  for (const [oldest, document] of documents) {
+    if (documents.size <= maxCacheEntries && cachedSourceBytes <= maxCachedSourceBytes) break;
+    documents.delete(oldest);
+    cachedSourceBytes -= document.sourceBytes;
+  }
+  if (options.alias) {
+    latest.delete(options.alias);
+    latest.set(options.alias, { key, expiresAt });
+    for (const oldest of latest.keys()) {
+      if (latest.size <= maxCacheEntries) break;
+      latest.delete(oldest);
+    }
+  }
   return entry.node;
 }
 
@@ -87,7 +108,7 @@ export async function getDocument(uri: string, signal: AbortSignal): Promise<Ele
     documentUrl(path),
     'application/xml',
     signal,
-    (body) => {
+    (body, sizeBytes) => {
       const [node, ...others] = parseDocuments(body);
       if (!node || others.length > 0) {
         throw serializationError('Finlex did not return one document for the expression.');
@@ -99,9 +120,9 @@ export async function getDocument(uri: string, signal: AbortSignal): Promise<Ele
         : resolved === key;
       if (!matching)
         throw serializationError('Finlex returned a different expression than requested.');
-      return rememberDocument(resolved, node, alias);
+      return rememberDocument(resolved, node, sizeBytes, { alias });
     },
-    () => undefined,
+    { onMissing: () => undefined, limitBytes: responseLimits.expression },
   );
 }
 
@@ -111,23 +132,33 @@ export async function listDocuments(
   params: Filters,
   signal: AbortSignal,
 ): Promise<{ akn_uri: string; status?: string }[]> {
-  return await request(collectionUrl(type, params, true), 'application/json', signal, (body) => {
-    let json: unknown;
-    try {
-      json = JSON.parse(body);
-    } catch (cause) {
-      throw serializationError('Finlex returned a malformed document list.', undefined, { cause });
-    }
-    const result = listSchema.safeParse(json);
-    if (!result.success) throw serializationError('Finlex returned an invalid document list.');
-    return result.data.map(({ akn_uri, status }) => {
-      const path = documentPath(akn_uri);
-      if (path?.split('/')[4] !== type || path.endsWith('@latest')) {
-        throw serializationError('Finlex returned an invalid expression URI in its document list.');
+  return await request(
+    collectionUrl(type, params, true),
+    'application/json',
+    signal,
+    (body) => {
+      let json: unknown;
+      try {
+        json = JSON.parse(body);
+      } catch (cause) {
+        throw serializationError('Finlex returned a malformed document list.', undefined, {
+          cause,
+        });
       }
-      return { akn_uri, ...(status !== undefined && { status }) };
-    });
-  });
+      const result = listSchema.safeParse(json);
+      if (!result.success) throw serializationError('Finlex returned an invalid document list.');
+      return result.data.map(({ akn_uri, status }) => {
+        const path = documentPath(akn_uri);
+        if (path?.split('/')[4] !== type || path.endsWith('@latest')) {
+          throw serializationError(
+            'Finlex returned an invalid expression URI in its document list.',
+          );
+        }
+        return { akn_uri, ...(status !== undefined && { status }) };
+      });
+    },
+    { limitBytes: responseLimits.list },
+  );
 }
 
 /** Retrieve the XML page and cache expressions after validating the entire response. */
@@ -136,24 +167,30 @@ export async function pageDocuments(
   params: Filters,
   signal: AbortSignal,
 ): Promise<Element[]> {
-  return await request(collectionUrl(type, params, false), 'application/xml', signal, (body) => {
-    const nodes = parseDocuments(body);
-    const keyed = nodes.map((node) => {
-      const key = parsedKey(node);
-      if (key.split('/')[4] !== type) {
-        throw serializationError('Finlex returned a document outside the requested collection.');
+  return await request(
+    collectionUrl(type, params, false),
+    'application/xml',
+    signal,
+    (body, sizeBytes) => {
+      const nodes = parseDocuments(body);
+      const keyed = nodes.map((node) => {
+        const key = parsedKey(node);
+        if (key.split('/')[4] !== type) {
+          throw serializationError('Finlex returned a document outside the requested collection.');
+        }
+        return { key, node };
+      });
+      for (const { key, node } of keyed) {
+        const expression = key.slice(key.lastIndexOf('/') + 1);
+        const alias = `${key.slice(0, key.lastIndexOf('@') + 1)}latest`;
+        // Charge the full page as an upper bound on the cached expression's source size.
+        rememberDocument(key, node, sizeBytes, {
+          fromPage: true,
+          alias: params.langAndVersion === `${expression.split('@')[0]}@latest` ? alias : undefined,
+        });
       }
-      return { key, node };
-    });
-    for (const { key, node } of keyed) {
-      const expression = key.slice(key.lastIndexOf('/') + 1);
-      const alias = `${key.slice(0, key.lastIndexOf('@') + 1)}latest`;
-      rememberDocument(
-        key,
-        node,
-        params.langAndVersion === `${expression.split('@')[0]}@latest` ? alias : undefined,
-      );
-    }
-    return nodes;
-  });
+      return nodes;
+    },
+    { limitBytes: responseLimits.page },
+  );
 }

@@ -4,8 +4,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { provisionIdentifier } from '@/services/finlex/citation-grammar.js';
+import { languages } from '@/services/finlex/vocabulary.js';
 
-export const language = z.enum(['fin', 'swe']).describe('Finlex expression language.');
+export const language = z.enum(languages).describe('Finlex expression language.');
 export const collection = z
   .enum(['consolidated', 'as_enacted'])
   .describe('Consolidated acts or the original Statute Book.');
@@ -116,13 +118,13 @@ export const address = z
     chapter: z
       .string()
       .trim()
-      .regex(/^(?:[1-9]\d*(?:\s*[a-z])?)?$/iu)
+      .regex(new RegExp(`^(?:${provisionIdentifier})?$`, 'iu'))
       .optional()
       .describe('Chapter identifier, including any suffix.'),
     section: z
       .string()
       .trim()
-      .regex(/^[1-9]\d*(?:\s*[a-z])?$/iu)
+      .regex(new RegExp(`^${provisionIdentifier}$`, 'iu'))
       .describe('Section identifier, including any suffix.'),
     subsection: z.number().int().positive().optional().describe('One-based moment number.'),
     item: z.number().int().positive().optional().describe('One-based item number.'),

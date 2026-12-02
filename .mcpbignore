@@ -5,6 +5,10 @@
 # skills this server publishes to installing agents.
 .env*
 .mcpregistry_*
+/.npmrc
+/.mcp.json
+/.mirror/
+/.storage/
 /.claude/
 /.agents/
 /framework-skills/

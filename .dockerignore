@@ -167,6 +167,10 @@ coverage/
 .env*
 .mcpregistry_github_token
 .mcpregistry_registry_token
+.npmrc
+.mcp.json
+.mirror/
+.storage/
 .sample-env
 sample.*
 !sample.template.*

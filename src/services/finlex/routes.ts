@@ -12,7 +12,8 @@ import {
   translationSlug,
 } from './vocabulary.js';
 
-const baseUrl = 'https://opendata.finlex.fi/finlex/avoindata/v1';
+/** Base URL for Finlex's open-data API and source links. */
+export const finlexApiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const acts = new Set<string>([...Object.values(statuteSlugs), translationSlug]);
 const courts = new Set<string>(Object.values(decisionSlugs).flatMap(Object.values));
 const originalLanguages = new Set<string>(languages);
@@ -62,7 +63,7 @@ export function expressionKey(path: string): string {
 
 /** Construct the fixed-origin request URL for a single validated expression. */
 export function documentUrl(path: string): URL {
-  return new URL(baseUrl + expressionKey(path));
+  return new URL(finlexApiBase + expressionKey(path));
 }
 
 function supportsFilter(type: string, key: string, list: boolean): boolean {
@@ -89,7 +90,7 @@ export function collectionUrl(type: string, filters: Filters, list: boolean): UR
   if (family === 'doc' && type !== proposalSlug && !courts.has(type)) {
     throw invalidParams('Unsupported Finlex document collection.');
   }
-  const url = new URL(`${baseUrl}/akn/fi/${family}/${type}${list ? '/list' : ''}`);
+  const url = new URL(`${finlexApiBase}/akn/fi/${family}/${type}${list ? '/list' : ''}`);
   for (const [key, value] of Object.entries(filters)) {
     if (value === undefined) continue;
     // Finlex exposes this filter only on the JSON list endpoint.

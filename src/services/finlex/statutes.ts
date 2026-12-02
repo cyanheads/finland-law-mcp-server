@@ -5,17 +5,17 @@
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
+import { normalizeIdentifier } from './citation-grammar.js';
 import { getDocument } from './client.js';
+import { credit as finlexCredit } from './document-metadata.js';
 import { parseAddress, resolveStatute } from './identity.js';
 import { elementPath, statuteHistory, statuteSnapshot } from './statute-history.js';
 import {
   actNumber,
   amendmentRows,
   commencementBlocks,
-  finlexCredit,
   helsinkiToday,
   originalReference,
-  type StatuteLanguage,
   sourceLinks,
   statuteBasics,
   statuteCatalog,
@@ -25,6 +25,7 @@ import {
   statuteTitle,
   statuteWork,
 } from './statute-metadata.js';
+import type { Language, StatuteCollection } from './vocabulary.js';
 import { attr, children, desc, expressionUri, markdown, plain } from './xml.js';
 
 type Address = {
@@ -36,8 +37,8 @@ type Address = {
 type Provision = Address | string;
 type Selection = {
   statute: string;
-  language: StatuteLanguage;
-  collection: 'consolidated' | 'as_enacted';
+  language: Language;
+  collection: StatuteCollection;
   asof?: string | undefined;
   version?: string | undefined;
 };
@@ -47,12 +48,36 @@ const identityGuidance =
   'Use filaw_lookup_citation or filaw_search_statutes to confirm the statute. Try the other language if the expression is missing.';
 const credit = { source_credit: finlexCredit };
 
-async function versionCatalog(uri: string, language: StatuteLanguage, signal: AbortSignal) {
-  const uris = await statuteCatalog(statuteWork(uri), signal);
-  return uris
-    .filter((entry) => entry.startsWith(`${statuteWork(uri)}/${language}@`))
-    .flatMap((entry) => statuteLabel(entry) ?? [])
-    .sort();
+const versionCatalogs = new Map<string, { labels: readonly string[]; expiresAt: number }>();
+const versionCatalogTtlMs = 10 * 60_000;
+const maxVersionCatalogs = 64;
+
+async function versionCatalog(uri: string, language: Language, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const cached = versionCatalogs.get(uri);
+  if (cached) {
+    versionCatalogs.delete(uri);
+    if (cached.expiresAt > Date.now()) {
+      versionCatalogs.set(uri, cached);
+      return cached.labels;
+    }
+  }
+
+  const work = statuteWork(uri);
+  const uris = await statuteCatalog(work, signal);
+  signal.throwIfAborted();
+  const labels = Object.freeze(
+    uris
+      .filter((entry) => entry.startsWith(`${work}/${language}@`))
+      .flatMap((entry) => statuteLabel(entry) ?? [])
+      .sort(),
+  );
+  versionCatalogs.set(uri, { labels, expiresAt: Date.now() + versionCatalogTtlMs });
+  for (const oldest of versionCatalogs.keys()) {
+    if (versionCatalogs.size <= maxVersionCatalogs) break;
+    versionCatalogs.delete(oldest);
+  }
+  return labels;
 }
 
 async function select(input: Selection, signal: AbortSignal) {
@@ -122,14 +147,10 @@ async function select(input: Selection, signal: AbortSignal) {
   };
 }
 
-function normalizedIdentifier(value: string): string {
-  return value.toLowerCase().replace(/\s+/gu, '');
-}
-
 function numberOf(node: Element, tag: string): string | undefined {
   const display = plain(children(node, 'num')[0]);
   const match = /^(\d+(?:\s*[a-z])?)(?=\s*(?:§|luku|kap\.?|\)|\.|$))/iu.exec(display);
-  if (match?.[1]) return normalizedIdentifier(match[1]);
+  if (match?.[1]) return normalizeIdentifier(match[1]);
   return new RegExp(`(?:^|__)${tag}_([\\w-]+)$`).exec(elementPath(node) ?? '')?.[1];
 }
 
@@ -144,16 +165,11 @@ function resolveAddress(
   sections: Element[],
   address: Address,
 ): { node: Element; address: Address }[] {
-  const matches = sections.filter((node) => {
-    const candidate = addressOf(node);
-    return (
-      candidate?.section === normalizedIdentifier(address.section) &&
-      (!address.chapter || candidate.chapter === normalizedIdentifier(address.chapter))
-    );
-  });
-  return matches.flatMap<{ node: Element; address: Address }>((section) => {
+  const sectionId = normalizeIdentifier(address.section);
+  const chapter = address.chapter && normalizeIdentifier(address.chapter);
+  return sections.flatMap<{ node: Element; address: Address }>((section) => {
     const canonical = addressOf(section);
-    if (!canonical) return [];
+    if (canonical?.section !== sectionId || (chapter && canonical.chapter !== chapter)) return [];
     const moments = children(section, 'subsection');
     const scopes = address.subsection
       ? moments.filter(
@@ -339,9 +355,21 @@ export async function getStatute(
       wording: chapter ? result.text : undefined,
     };
   };
-  const chosen = chapter
-    ? snapshot.chapters.filter((node) => numberOf(node, 'chp') === normalizedIdentifier(chapter))
+  const chapterId = chapter && normalizeIdentifier(chapter);
+  const chosen = chapterId
+    ? snapshot.chapters.filter((node) => numberOf(node, 'chp') === chapterId)
     : snapshot.chapters;
+  const sectionsByChapter = Map.groupBy(
+    snapshot.sections.map((node) => ({ node, address: addressOf(node) })),
+    ({ address }) => address?.chapter,
+  );
+  const summarizeSection = async ({
+    node,
+    address,
+  }: {
+    node: Element;
+    address: Address | undefined;
+  }) => ({ address, ...(await summarize(node)) });
   const chapterRows = await Promise.all(
     chosen.map(async (node) => {
       const number = numberOf(node, 'chp');
@@ -352,25 +380,14 @@ export async function getStatute(
               heading: plain(children(node, 'heading')[0]) || undefined,
               path: elementPath(node),
             }),
-        Promise.all(
-          snapshot.sections
-            .filter((section) => addressOf(section)?.chapter === number)
-            .map(async (section) => ({
-              address: addressOf(section),
-              ...(await summarize(section)),
-            })),
-        ),
+        Promise.all((sectionsByChapter.get(number) ?? []).map(summarizeSection)),
       ]);
       return { number, ...details, sections };
     }),
   );
   const sections = chapter
     ? []
-    : await Promise.all(
-        snapshot.sections
-          .filter((node) => !addressOf(node)?.chapter)
-          .map(async (section) => ({ address: addressOf(section), ...(await summarize(section)) })),
-      );
+    : await Promise.all((sectionsByChapter.get(undefined) ?? []).map(summarizeSection));
   const status = chapter && !chosen.length ? ('part_not_found' as const) : ('found' as const);
   return {
     ...base,
@@ -390,7 +407,7 @@ export async function getStatute(
 export async function listAmendments(
   input: {
     statute: string;
-    language: StatuteLanguage;
+    language: Language;
     effective_from?: string | undefined;
     effective_to?: string | undefined;
     status?: string | undefined;

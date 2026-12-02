@@ -11,7 +11,18 @@
   "homepage": "https://github.com/cyanheads/finland-law-mcp-server#readme",
   "repository": "https://github.com/cyanheads/finland-law-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "finlex", "finland", "law"],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
+    "finlex",
+    "finland",
+    "law"
+  ],
   "mcpServers": {
     "finland-law-mcp-server": {
       "command": "npx",
