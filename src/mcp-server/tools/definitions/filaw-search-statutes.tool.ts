@@ -22,7 +22,11 @@ import {
 } from '../../../services/finlex/search.js';
 import { sourceShapeError } from '../../../services/finlex/source-shape-error.js';
 import { statuteHasText, statuteLabel } from '../../../services/finlex/statute-metadata.js';
-import { statuteSlugs, statuteTypes } from '../../../services/finlex/vocabulary.js';
+import {
+  statuteCategories,
+  statuteSlugs,
+  statuteTypes,
+} from '../../../services/finlex/vocabulary.js';
 import { attr, expressionUri, first } from '../../../services/finlex/xml.js';
 
 const statuteRow = z.object({
@@ -44,7 +48,7 @@ const statuteRow = z.object({
 export const searchStatutesTool = tool('filaw_search_statutes', {
   title: 'Search Finnish Statutes',
   description:
-    'Find Finnish statutes by title substring, exact Finlex keyword, year, or statute type. Search uses title and metadata filters. Results start with the oldest matches. Use filaw_get_statute to read a result.',
+    'Find Finnish statutes by title substring, exact Finlex keyword, year, statute type, or Statute Book category. Search uses title and metadata filters. Results start with the oldest matches. Use filaw_get_statute to read a result.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
     collection: z
@@ -52,7 +56,13 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       .default('consolidated')
       .describe('Consolidated statutes or the Statute Book as enacted.'),
     title: searchText.describe('Case-insensitive Finnish or Swedish title substring.'),
-    keyword: searchText.describe('Case-sensitive Finlex keyword label.'),
+    keyword: searchText.describe(
+      'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
+    ),
+    category: z
+      .enum(Object.keys(statuteCategories) as (keyof typeof statuteCategories)[])
+      .optional()
+      .describe('Filter new_statute or amending_statute in the as_enacted collection.'),
     statute_type: z
       .union([
         blankFilter,
@@ -123,6 +133,12 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       thrownBy: 'service',
     },
     {
+      reason: 'unsupported_category_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'category is available only for the as_enacted statute collection.',
+      recovery: 'Omit category or set collection to as_enacted.',
+    },
+    {
       reason: 'unsupported_in_force_filter',
       code: JsonRpcErrorCode.ValidationError,
       when: 'in_force is available only for the consolidated statute collection.',
@@ -133,6 +149,9 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
     if (input.collection === 'as_enacted' && input.in_force !== undefined) {
       throw ctx.fail('unsupported_in_force_filter');
     }
+    if (input.collection === 'consolidated' && input.category !== undefined) {
+      throw ctx.fail('unsupported_category_filter');
+    }
     const lowered = input.statute_type?.toLowerCase();
     const statuteType =
       statuteTypes.find(({ label }) => label.toLowerCase() === lowered)?.slug ?? lowered;
@@ -142,7 +161,9 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
         type: statuteSlugs[input.collection],
         title: input.title,
         keyword: input.keyword,
+        capitalizeKeyword: true,
         statuteType,
+        statuteCategory: input.category && statuteCategories[input.category].slug,
         inForce: input.in_force,
       },
       ctx.signal,
@@ -167,7 +188,7 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
     });
     if (items.some((item) => !item.has_text)) {
       notices.push(
-        'Finlex returned title-only records. Try the nominative title form, such as työsopimuslaki.',
+        'Finlex returned title-only records. For title searches, a nominative form such as työsopimuslaki may also find other expressions.',
       );
     }
     if (items.length === 0) {

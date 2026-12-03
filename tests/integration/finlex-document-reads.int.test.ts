@@ -26,6 +26,84 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('Decision reads', () => {
+  it('adds a dated selector for a complete headnote list without statute requests', async () => {
+    const uri = '/akn/fi/doc/supreme-administrative-court-precedent/2025/2/fin@';
+    const text = 'Suomen perustuslaki 3 §, 20 §, 21 § 1 momentti, 22 § ja 46 § 1 momentti';
+    const linked = '/akn/fi/act/statute-consolidated/2001/55';
+    http.route({
+      match: base + uri,
+      respond: new Response(
+        expression(
+          uri,
+          `<judgmentBody><introduction><p><b>${text}</b></p><p>UK 10 §</p><p><ref href="${linked}">7 luku 3 §</ref></p></introduction></judgmentBody>`,
+          { work: '<FRBRdate name="dateIssued" date="2025-01-08"/>' },
+        ),
+      ),
+    });
+    const run = await runToolContract(getDecisionTool, { decisions: ['KHO:2025:2'] });
+    expectTextParity(run);
+    const [result] = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(result?.status === 'found' && result.cited_provisions).toEqual([
+      {
+        text,
+        provision_input: {
+          statute: '731/1999',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2025-01-08',
+          provisions: [
+            { section: '3' },
+            { section: '20' },
+            { section: '21', subsection: 1 },
+            { section: '22' },
+            { section: '46', subsection: 1 },
+          ],
+        },
+      },
+      { text: 'UK 10 §' },
+      {
+        text: '7 luku 3 §',
+        url: base + linked,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2025-01-08',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      },
+    ]);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it.each(['', '<FRBRdate name="dateIssued" date="2025-02-30"/>'])(
+    'preserves locally recognized links without a usable decision date (%s)',
+    async (work) => {
+      const number = work ? '9402' : '9401';
+      const uri = `${courtRoot}/2025/${number}/fin@`;
+      http.route({
+        match: base + uri,
+        respond: new Response(
+          expression(
+            uri,
+            '<judgmentBody><introduction><p>PL 21 § 1 momentti</p><p>SK 731/1999 22 §</p></introduction></judgmentBody>',
+            { work },
+          ),
+        ),
+      });
+      const run = await runToolContract(getDecisionTool, { decisions: [`KKO:2025:${number}`] });
+      expectTextParity(run);
+      const [result] = getDecisionTool.output.parse(run.structuredContent).decisions;
+      expect(result?.status === 'found' && result.cited_provisions).toEqual([
+        {
+          text: 'PL 21 § 1 momentti',
+          url: `${base}/akn/fi/act/statute-consolidated/1999/731/fin@latest`,
+        },
+        { text: 'SK 731/1999 22 §', url: `${base}/akn/fi/act/statute/1999/731/fin@` },
+      ]);
+      expect(http.calls).toHaveLength(1);
+    },
+  );
   it('keeps a search row usable as an exact selector on a legacy continuation', async () => {
     const slug = 'supreme-administrative-court-precedent';
     const legacy = '/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/swe@';
@@ -485,6 +563,7 @@ describe('Government proposal reads', () => {
       },
       { match: base + unknown, respond: new Response(expression(unknown, '<mainBody/>')) },
       { match: base + missing, respond: new Response(null, { status: 404 }) },
+      { match: `${base}${unknown}/main.pdf`, respond: new Response(null, { status: 404 }) },
     );
     const results = await Promise.all(
       ['52/1999', '53/1999', '54/1999'].map((proposal) =>
@@ -513,7 +592,7 @@ describe('Government proposal reads', () => {
         guidance: expect.stringContaining('filaw_search_government_proposals'),
       },
     ]);
-    expect(http.calls).toHaveLength(3);
+    expect(http.calls).toHaveLength(4);
   });
 
   it('exposes the invalid HE number recovery on both response surfaces', async () => {

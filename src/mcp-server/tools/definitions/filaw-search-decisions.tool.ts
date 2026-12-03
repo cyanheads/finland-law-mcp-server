@@ -28,7 +28,7 @@ import {
 export const searchDecisionsTool = tool('filaw_search_decisions', {
   title: 'Search Finnish Court Decisions',
   description:
-    'Find KKO, KHO, TT, or MAO decisions by exact Finlex keyword, year, or publication change date. Results start with the oldest matches. Pass a result URI to filaw_get_decision to read it.',
+    'Find KKO, KHO, TT, or MAO decisions by exact Finlex keyword, diary number, year, or publication change date. Results start with the oldest matches. Pass a result URI to filaw_get_decision to read it.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
     court: z
@@ -45,6 +45,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
     keyword: searchText.describe(
       'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
     ),
+    diary_number: searchText.describe('Exact published diary number, for example S2022/77.'),
   }),
   output: z.object({
     ...searchPageFields,
@@ -107,7 +108,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
     },
   ],
   async handler(input, ctx) {
-    const { court, type, keyword } = input;
+    const { court, type, keyword, diary_number } = input;
     const primary = decisionType(court);
     const slug = decisionSlug(court, type ?? primary);
     if (!slug)
@@ -124,6 +125,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
         type: slug,
         keyword,
         capitalizeKeyword: true,
+        diaryNumber: diary_number,
       },
       ctx.signal,
     );
@@ -131,7 +133,9 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
       notices.push(
         input.cursor
           ? 'This continuation page has no further matches.'
-          : 'Keywords match Finlex labels exactly. Use filaw_get_decision to read keywords on a related decision.',
+          : diary_number
+            ? 'Check the exact diary number, court, collection and language, or relax other filters.'
+            : 'Keywords match Finlex labels exactly. Use filaw_get_decision to read keywords on a related decision.',
       );
     }
     return {

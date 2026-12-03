@@ -337,7 +337,12 @@ describe('Finlex statute contracts', () => {
       version: '20240010',
       expression_uri: latest,
       chapters: [
-        expect.objectContaining({ number: '7', wording: expect.stringContaining('Tuleva kohta.') }),
+        expect.objectContaining({
+          number: '7',
+          sections: expect.arrayContaining([
+            expect.objectContaining({ wording: expect.stringContaining('Tuleva kohta.') }),
+          ]),
+        }),
       ],
     });
     const blocks = await runToolContract(filawGetStatute, {
@@ -368,7 +373,9 @@ describe('Finlex statute contracts', () => {
       chapters: [
         expect.objectContaining({
           state: 'snapshot',
-          wording: expect.stringContaining('Aiempi kohta.'),
+          sections: expect.arrayContaining([
+            expect.objectContaining({ wording: expect.stringContaining('Aiempi kohta.') }),
+          ]),
         }),
       ],
     });

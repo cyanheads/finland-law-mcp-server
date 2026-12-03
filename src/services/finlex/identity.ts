@@ -9,6 +9,7 @@ import { getDocument, listDocuments } from './client.js';
 import { documentTitle } from './document-metadata.js';
 import { documentPath } from './routes.js';
 import { sourceShapeError } from './source-shape-error.js';
+import { helsinkiToday, statuteForce } from './statute-metadata.js';
 import {
   knownStatuteNumber,
   type Language,
@@ -17,8 +18,11 @@ import {
 } from './vocabulary.js';
 import { expressionUri } from './xml.js';
 
-type Found = { status: 'found'; uri: string; number: string; doc: Element };
-type Candidate = { number: string; uri: string; title?: string };
+type Found = { status: 'found'; uri: string; number: string; doc: Element; notice?: string };
+type Candidate = Pick<
+  ReturnType<typeof statuteForce>,
+  'is_in_force' | 'effective_from' | 'effective_to'
+> & { number: string; uri: string; title?: string };
 type Resolution =
   | Found
   | { status: 'ambiguous'; candidates: Candidate[]; guidance: string }
@@ -30,6 +34,7 @@ export async function resolveStatute(
   collection: StatuteCollection,
   language: Language,
   signal: AbortSignal,
+  asof?: string,
 ): Promise<Resolution> {
   const slug = statuteSlugs[collection];
   const langAndVersion = `${language}@${collection === 'consolidated' ? 'latest' : ''}`;
@@ -104,18 +109,63 @@ export async function resolveStatute(
   }
 
   const found = [...matches.values()];
-  if (found.length === 1 && found[0]) return found[0];
-  if (found.length > 1) {
+  if (found.length < 2) return found[0] ?? miss(language);
+  const rows = found.map((identity) => {
+    const { uri, number, doc } = identity;
+    const title = documentTitle(doc);
+    const { uncertainEnd, ...force } = statuteForce(doc);
     return {
-      status: 'ambiguous',
-      guidance: 'Choose the exact statute number including its suffix from the candidates.',
-      candidates: found.map(({ uri, number, doc }) => {
-        const title = documentTitle(doc);
-        return { uri, number, ...(title && { title }) };
-      }),
+      identity,
+      uncertainEnd,
+      candidate: { uri, number, ...(title && { title }), ...force },
     };
+  });
+  if (!id && asof && collection === 'consolidated') {
+    const today = helsinkiToday();
+    const eligible = rows
+      .map(({ candidate, uncertainEnd, identity }) => ({
+        identity,
+        inForce: inForceOn(candidate, uncertainEnd, asof, today),
+      }))
+      .filter(({ inForce }) => inForce !== false);
+    const [match] = eligible;
+    if (eligible.length === 1 && match?.inForce) {
+      const others = found
+        .filter((candidate) => candidate !== match.identity)
+        .map(({ number }) => number);
+      return {
+        ...match.identity,
+        notice: `Selected ${match.identity.number} for ${asof}. Other title matches: ${others.join(', ')}.`,
+      };
+    }
   }
-  return miss(language);
+  const candidates = rows.map(({ candidate }) => candidate);
+  const known = candidates.every(({ is_in_force }) => is_in_force !== undefined);
+  const forceCount = known
+    ? `In force: ${candidates.filter(({ is_in_force }) => is_in_force === true).length}. `
+    : '';
+  const collision = id ? '' : `${candidates.length} acts share this title. ${forceCount}`;
+  return {
+    status: 'ambiguous',
+    guidance: `${collision}Choose the exact statute number including its suffix from the candidates.`,
+    candidates,
+  };
+}
+
+function inForceOn(candidate: Candidate, uncertainEnd: boolean, asof: string, today: string) {
+  const { effective_from: start, effective_to: end, is_in_force: current } = candidate;
+  if (
+    uncertainEnd ||
+    (start && end && start > end) ||
+    (current === true && ((start && start > today) || (end && end < today))) ||
+    (current === false && start && end && start <= today && today <= end)
+  ) {
+    return;
+  }
+  if (asof === today && current !== undefined) return current;
+  if ((start && asof < start) || (end && asof > end)) return false;
+  if (start && (end || (current === true && start <= today && asof <= today))) return true;
+  return;
 }
 
 function miss(language: Language): Extract<Resolution, { status: 'not_found' }> {

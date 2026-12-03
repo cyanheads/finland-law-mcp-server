@@ -3,6 +3,7 @@
  * @module services/finlex/statute-metadata
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
 import { normalizeIdentifier } from './citation-grammar.js';
 import { getDocument, listDocuments } from './client.js';
@@ -82,6 +83,39 @@ export function statuteHasText(doc: Element): boolean {
   );
 }
 
+const sourceDate = z.iso.date().refine((date) => !date.startsWith('0000-'));
+
+/** Act-level timing, keeping a repeal's first excluded day distinct from an inclusive end. */
+export function statuteForce(doc: Element) {
+  const property = first(first(doc, 'meta'), 'proprietary');
+  const force = children(property, 'inForce')[0];
+  const readDate = (node: Element | undefined, tag: string) => {
+    const value = attr(first(node, tag), 'date');
+    return sourceDate.safeParse(value).data;
+  };
+  const value = attr(first(property, 'isInForce'), 'value');
+  const effective_from = readDate(force, 'dateEntryIntoForce');
+  const end = readDate(force, 'dateInForceEnd');
+  const hasEnd = first(force, 'dateInForceEnd') !== undefined;
+  const repeals = children(first(property, 'repealedBy'), 'statuteReference').map((reference) =>
+    readDate(first(reference, 'inForce'), 'dateEntryIntoForce'),
+  );
+  const [repeal] = repeals;
+  let repealEnd: string | undefined;
+  if (repeal && repeals.every((date) => date === repeal)) {
+    const previousDay = new Date(repeal);
+    previousDay.setUTCDate(previousDay.getUTCDate() - 1);
+    repealEnd = sourceDate.safeParse(previousDay.toISOString().slice(0, 10)).data;
+  }
+  const conflictingEnds = Boolean(end && repealEnd && end !== repealEnd);
+  return {
+    is_in_force: value === 'true' ? true : value === 'false' ? false : undefined,
+    effective_from,
+    effective_to: conflictingEnds ? undefined : (end ?? repealEnd),
+    uncertainEnd: conflictingEnds || (hasEnd && !end) || (repeals.length > 0 && !repealEnd),
+  };
+}
+
 export function statuteBasics(doc: Element) {
   const meta = first(doc, 'meta');
   const property = first(meta, 'proprietary');
@@ -122,17 +156,33 @@ export function commencementBlocks(doc: Element) {
   return [...original, ...amendments];
 }
 
+const commencementPredicate =
+  /\b(?:tulee|tulevat)\b[^.!?]{0,50}\bvoimaan\b|\bträder\b[^.!?]{0,50}\bi kraft\b/iu;
+const commencementException = /\b(?:kuitenkin|dock|paitsi|utom)\b/iu;
+const decreeCommencement =
+  /(?:voimaantulosta säädetään|ikraftträdandet föreskrivs|\bvoimaan\b[^.!?]{0,50}asetuksella|\bi kraft\b[^.!?]{0,50}förordning)/iu;
+
+function commencementStatements(block: Element): string[] {
+  return desc(block, 'p').flatMap((paragraph) =>
+    plain(paragraph).split(/(?<=[.!?])\s+(?=[A-ZÅÄÖ])/u),
+  );
+}
+
 function hasScopedCommencement(block: Element): boolean {
   // An explicit exception, separate commencement, or decree can defeat the row-level date.
   // A transition that only applies previous wording to earlier facts leaves the start date intact.
-  const sentences = desc(block, 'p').map(plain).join(' ');
-  const starts = sentences.match(
-    /(?:tulevat?|tulee)\b[^.!?]{0,30}\bvoimaan|träder\b[^.!?]{0,30}\bi kraft/giu,
+  const statements = commencementStatements(block);
+  const predicates = new RegExp(commencementPredicate.source, 'giu');
+  const startCount = statements.reduce(
+    (count, statement) => count + (statement.match(predicates)?.length ?? 0),
+    0,
   );
   return (
-    (starts?.length ?? 0) > 1 ||
-    /(?:voimaantulosta säädetään|ikraftträdandet föreskrivs|voimaan.{0,50}asetuksella|i kraft.{0,50}förordning|(?:kuitenkin|dock|paitsi|utom)[^.!?]{0,100}(?:voimaan|i kraft)|(?:voimaan|i kraft)[^.!?]{0,70}(?:kuitenkin|dock|paitsi|utom))/iu.test(
-      sentences,
+    startCount > 1 ||
+    statements.some(
+      (statement) =>
+        (commencementPredicate.test(statement) && commencementException.test(statement)) ||
+        decreeCommencement.test(statement),
     )
   );
 }
@@ -161,18 +211,15 @@ function textDate(statement: string): string | undefined {
 }
 
 function scopedDates(block: Element): { path: string; date: string }[] | undefined {
-  const statements = desc(block, 'p').flatMap((paragraph) =>
-    plain(paragraph).split(/(?<=\.)\s+(?=[A-ZÅÄÖ])/u),
-  );
-  const scoped = statements.filter((statement) =>
-    /\b(?:tulee|tulevat|träder)\b[^.!?]{0,50}\b(?:voimaan|i kraft)\b/iu.test(statement),
+  const scoped = commencementStatements(block).filter((statement) =>
+    commencementPredicate.test(statement),
   );
   if (!scoped.length) return;
   const [general, ...exceptions] = scoped;
   if (
     !general ||
     !/^(?:Tämä laki|Denna lag)\b/iu.test(general) ||
-    /\b(?:kuitenkin|paitsi|dock|utom)\b/iu.test(general)
+    commencementException.test(general)
   )
     return;
   const result: { path: string; date: string }[] = [];

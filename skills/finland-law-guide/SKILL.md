@@ -4,7 +4,7 @@ description: Trace Finnish law in force on a date, follow amendments to preparat
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Identifiers
@@ -19,5 +19,7 @@ metadata:
 - Before reporting a record absent, check the requested language, the collection, and the source's coverage in `filaw_list_reference`. Finlex Open Data searches metadata, including titles and exact keyword labels. For an empty decision search, take a keyword from `filaw_get_decision` on a related case. Narrow the year range for recent cases because search pages start with the oldest. Continue a search with `next_cursor` and the same filters. A historical summary or PDF-only proposal may establish a published record even when selectable full text is unavailable.
 
 ## Workflows
+
+For a court headnote, pass a returned `cited_provisions[].provision_input` to `filaw_get_provision` to read the cited addresses on the decision date. Check the court’s reasoning for the date relevant to the facts before treating that wording as the law it applied.
 
 To trace legislative history, match the provision evidence's `act` to `rows[].act` in `filaw_list_amendments`. Use that row's `preparatory_works` for the amendment or `filaw_get_statute`'s `preparatory_works` for the original act. Take the HE number to `filaw_get_government_proposal`. Reuse an outline's heading `selector` with the same proposal expression and language.

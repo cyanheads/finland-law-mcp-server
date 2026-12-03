@@ -88,6 +88,8 @@ type Options = {
   keyword?: string | undefined;
   capitalizeKeyword?: boolean;
   statuteType?: string | undefined;
+  statuteCategory?: string | undefined;
+  diaryNumber?: string | undefined;
   inForce?: boolean | undefined;
 };
 
@@ -135,7 +137,7 @@ function identity(uri: string): string {
 
 /** Hydrate a page in JSON list order, keeping continuation independent of XML manifestations. */
 export async function searchDocuments(input: SearchInput, options: Options, signal: AbortSignal) {
-  const { type, title, statuteType, inForce } = options;
+  const { type, title, statuteType, statuteCategory, diaryNumber, inForce } = options;
   if (
     input.start_year !== undefined &&
     input.end_year !== undefined &&
@@ -150,6 +152,10 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     input.limit > limit ? [`Requested limit ${input.limit} was clamped to ${limit}.`] : [];
   const langAndVersion = `${input.language}@${type === statuteSlugs.consolidated ? 'latest' : ''}`;
   const normalizedKeyword = options.keyword;
+  const newFilters =
+    statuteCategory === undefined && diaryNumber === undefined
+      ? []
+      : [statuteCategory, diaryNumber];
   const query = JSON.stringify([
     type,
     langAndVersion,
@@ -161,6 +167,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     normalizedKeyword,
     statuteType,
     inForce,
+    ...newFilters,
   ]);
   const state = input.cursor === undefined ? undefined : parseCursor(query, input.cursor);
   const firstLetter = normalizedKeyword?.[Symbol.iterator]().next().value;
@@ -178,6 +185,8 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     publishedSince: input.published_since,
     titleContains: title,
     typeStatute: statuteType,
+    categoryStatute: statuteCategory,
+    diaryNumber,
     isInForce: inForce,
     lastSeen: state?.lastSeen,
   };
@@ -209,14 +218,16 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     }
     if (!unique.has(key)) unique.set(key, row);
   }
-  const page = await pageDocuments(type, { ...filters, keyword }, signal).catch(
-    (error: unknown) => {
-      signal.throwIfAborted();
-      if (!isOversizedResponse(error)) throw error;
-      // The JSON list already supplies the full page membership and continuation.
-      return [];
-    },
-  );
+  // Finlex applies diaryNumber only to the JSON list. Hydrate those matches directly.
+  const page =
+    diaryNumber === undefined
+      ? await pageDocuments(type, { ...filters, keyword }, signal).catch((error: unknown) => {
+          signal.throwIfAborted();
+          if (!isOversizedResponse(error)) throw error;
+          // The JSON list already supplies the full page membership and continuation.
+          return [];
+        })
+      : [];
   const documents = new Map<string, (typeof page)[number]>();
   for (const node of page) {
     const key = identity(expressionUri(node));

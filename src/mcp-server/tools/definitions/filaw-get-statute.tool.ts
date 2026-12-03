@@ -25,7 +25,10 @@ const outline = {
     .enum(['effective', 'future', 'absent', 'repealed', 'snapshot', 'unresolved'])
     .optional()
     .describe('Date or snapshot status.'),
-  wording: z.string().optional().describe('Text established for the requested chapter.'),
+  wording: z
+    .string()
+    .optional()
+    .describe('Section wording or additional chapter text that is absent from the section rows.'),
   evidence: evidence.optional().describe('Commencement and expression evidence.'),
   unresolved: issues.optional().describe('Paths and reasons left unresolved.'),
 };

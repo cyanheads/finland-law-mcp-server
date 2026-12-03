@@ -50,24 +50,24 @@ export const selection = {
   version: version.optional().describe('Read an exact consolidated adopted expression. Omit asof.'),
 };
 
+export const statuteCandidate = z
+  .object({
+    number: z.string().describe('Canonical statute number/year.'),
+    uri: z.string().describe('Finlex expression URI.'),
+    title: z.string().optional().describe('Finlex title.'),
+    is_in_force: z.boolean().optional().describe('Current Finlex in-force flag.'),
+    effective_from: z.iso.date().optional().describe('Recorded first effective day.'),
+    effective_to: z.iso.date().optional().describe('Last effective day established by Finlex.'),
+  })
+  .describe('Candidate statute identity and available dates.');
+
 export const missFields = {
   found: z
     .literal(false)
     .optional()
     .describe('False if Finlex did not serve the requested identity.'),
   guidance: z.string().optional().describe('Next step for a miss or ambiguity.'),
-  candidates: z
-    .array(
-      z
-        .object({
-          number: z.string().describe('Canonical statute number/year.'),
-          uri: z.string().describe('Finlex expression URI.'),
-          title: z.string().optional().describe('Finlex title.'),
-        })
-        .describe('Candidate statute identity.'),
-    )
-    .optional()
-    .describe('Candidate statute identities.'),
+  candidates: z.array(statuteCandidate).optional().describe('Candidate statute identities.'),
   language,
   source_credit: z.string().describe('Finlex attribution and licence.'),
 };
@@ -91,6 +91,7 @@ export const identityFields = {
   title_fin: z.string().optional().describe('Finnish Finlex title.'),
   title_swe: z.string().optional().describe('Swedish Finlex title.'),
   authoritative: z.boolean().optional().describe('Finlex authoritative marker.'),
+  notices: z.array(z.string()).optional().describe('Statute selection and batch notices.'),
   as_enacted: z
     .object({
       statute,
@@ -120,6 +121,13 @@ export const address = z
   })
   .strict()
   .describe('Normalized provision address.');
+
+export const citationProvisionInput = z.object({
+  statute: z.string().describe('Canonical statute number.'),
+  collection,
+  language: z.enum(languages).describe('Expression language.'),
+  provisions: z.array(address).describe('Cited addresses in source order.'),
+});
 
 export const provisionSelector = z
   .union([

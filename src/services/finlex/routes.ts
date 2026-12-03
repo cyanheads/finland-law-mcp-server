@@ -100,6 +100,10 @@ function supportsFilter(type: string, key: string, list: boolean): boolean {
       return acts.has(type) || type === proposalSlug;
     case 'typeStatute':
       return type === statuteSlugs.as_enacted || type === statuteSlugs.consolidated;
+    case 'categoryStatute':
+      return type === statuteSlugs.as_enacted;
+    case 'diaryNumber':
+      return list && courts.has(type);
     case 'isInForce':
       return type === statuteSlugs.consolidated;
     default:

@@ -12,8 +12,13 @@ import {
   proposalSummary,
   proposalSummarySchema,
 } from '../../../services/finlex/document-metadata.js';
+import { pdfAvailability } from '../../../services/finlex/request.js';
 import { documentUrl } from '../../../services/finlex/routes.js';
-import { inputLanguage, proposalSlug } from '../../../services/finlex/vocabulary.js';
+import {
+  inputLanguage,
+  proposalArchiveStartYear,
+  proposalSlug,
+} from '../../../services/finlex/vocabulary.js';
 import { children, desc, first, markdown, plain } from '../../../services/finlex/xml.js';
 
 const headingSchema = z
@@ -58,60 +63,11 @@ function headings(root: Element) {
   });
 }
 
-/** Read one proposal expression as an outline, a selected part, or a recoverable outcome. */
-async function readProposal(path: string, part: string | undefined, signal: AbortSignal) {
-  const root = await getDocument(path, signal);
-  if (!root)
-    return {
-      status: 'not_found' as const,
-      found: false as const,
-      guidance:
-        'Try the other language or use filaw_search_government_proposals with title words or year.',
-    };
-  const summary = proposalSummary(root);
-  if (summary.text_availability === 'pdf_only')
-    return {
-      ...summary,
-      status: 'pdf_only' as const,
-      url: documentUrl(`${path}/main.pdf`).href,
-      notice: 'Finlex supplies this proposal as a PDF.',
-    };
-  if (summary.text_availability === 'unknown')
-    return {
-      ...summary,
-      status: 'text_unavailable' as const,
-      notice: 'Finlex did not supply an identifiable text or PDF body for this expression.',
-    };
-  const outline = headings(root);
-  const describe = ({ section, ...metadata }: (typeof outline)[number]) => ({
-    ...metadata,
-    characters: [...plain(section)].length,
-  });
-  if (!part) return { ...summary, status: 'outline' as const, headings: outline.map(describe) };
-  const matches = outline.filter((row) => row.selector === part || row.heading === part);
-  if (matches.length > 1)
-    return { ...summary, status: 'ambiguous' as const, candidates: matches.map(describe) };
-  const match = matches[0];
-  if (!match)
-    return {
-      ...summary,
-      status: 'part_not_found' as const,
-      guidance: 'Omit part to get the outline, then use a returned selector.',
-    };
-  return {
-    ...summary,
-    status: 'part' as const,
-    selector: match.selector,
-    heading: match.heading,
-    text: markdown(match.section, summary.uri),
-  };
-}
-
 /** Read a proposal outline or select one of its published parts. */
 export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
   title: 'Read Finnish Government Proposal',
   description:
-    'Read a Finnish government proposal by HE number. Start with the outline, then pass a heading selector as part to read its text in Finnish or Swedish. PDF-only proposals include a download link.',
+    'Read a Finnish government proposal by HE number. Filter the outline by maximum depth or a parent heading, then pass a heading selector as part to read its text in Finnish or Swedish. PDF-only proposals include a download link.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     proposal: z.string().trim().min(1).describe('HE number, for example HE 157/2000 or 157/2000.'),
@@ -121,6 +77,18 @@ export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
       .trim()
       .optional()
       .describe('Selector from the outline or exact unique heading. Omit for the outline.'),
+    max_level: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('Include headings at or above this outline depth. Omit when reading a part.'),
+    parent: z
+      .string()
+      .trim()
+      .regex(/^heading-[1-9][0-9]*$/u)
+      .optional()
+      .describe('Heading selector whose descendants to list. Omit when reading a part.'),
   }),
   output: z.object({
     source: z.string().describe('Finlex attribution and transformation notice.'),
@@ -216,11 +184,110 @@ export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
       when: 'The proposal number does not contain a number and four-digit year.',
       recovery: 'Supply the proposal number in HE 157/2000 form.',
     },
+    {
+      reason: 'outline_filters_with_part',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A part read also specifies an outline filter.',
+      recovery: 'Omit part to filter the outline, or omit the outline filters to read the part.',
+    },
+    {
+      reason: 'unknown_outline_parent',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The parent selector is absent from the proposal outline.',
+      recovery: 'Omit parent to get the outline, then use a returned heading selector.',
+    },
   ],
-  async handler({ proposal, language, part }, ctx) {
+  async handler({ proposal, language, part, max_level, parent }, ctx) {
     const id = parseProposalCitation(proposal);
     if (!id) throw ctx.fail('invalid_proposal');
+    if (part && (max_level !== undefined || parent !== undefined)) {
+      throw ctx.fail('outline_filters_with_part');
+    }
     const path = `/akn/fi/doc/${proposalSlug}/${id.year}/${id.number}/${language}@`;
-    return { source: credit, result: await readProposal(path, part, ctx.signal) };
+    const root = await getDocument(path, ctx.signal);
+    if (!root)
+      return {
+        source: credit,
+        result: {
+          status: 'not_found' as const,
+          found: false as const,
+          guidance:
+            Number(id.year) < proposalArchiveStartYear
+              ? `Finlex's government proposal archive starts in ${proposalArchiveStartYear}. Check the year or use filaw_search_government_proposals.`
+              : 'Try the other language or use filaw_search_government_proposals with title words or year.',
+        },
+      };
+    const summary = proposalSummary(root);
+    if (summary.text_availability !== 'xml') {
+      const pdf = documentUrl(`${path}/main.pdf`);
+      const availability =
+        summary.text_availability === 'pdf_only'
+          ? 'available'
+          : await pdfAvailability(pdf, ctx.signal);
+      return {
+        source: credit,
+        result:
+          availability === 'available'
+            ? {
+                ...summary,
+                status: 'pdf_only' as const,
+                text_availability: 'pdf_only' as const,
+                url: pdf.href,
+                notice: 'Finlex supplies this proposal as a PDF.',
+              }
+            : {
+                ...summary,
+                status: 'text_unavailable' as const,
+                notice:
+                  availability === 'unknown'
+                    ? 'Finlex PDF availability could not be confirmed.'
+                    : 'Finlex did not supply an identifiable text or PDF body for this expression.',
+              },
+      };
+    }
+    const outline = headings(root);
+    const describe = ({ section, ...metadata }: (typeof outline)[number]) => ({
+      ...metadata,
+      characters: [...plain(section)].length,
+    });
+    if (!part) {
+      const section = parent && outline.find((row) => row.selector === parent)?.section;
+      if (parent !== undefined && !section) throw ctx.fail('unknown_outline_parent');
+      const selected = outline.filter(
+        (row) =>
+          (max_level === undefined || row.level <= max_level) &&
+          (!section || (section !== row.section && section.contains(row.section))),
+      );
+      return {
+        source: credit,
+        result: { ...summary, status: 'outline' as const, headings: selected.map(describe) },
+      };
+    }
+    const matches = outline.filter((row) => row.selector === part || row.heading === part);
+    if (matches.length > 1)
+      return {
+        source: credit,
+        result: { ...summary, status: 'ambiguous' as const, candidates: matches.map(describe) },
+      };
+    const match = matches[0];
+    if (!match)
+      return {
+        source: credit,
+        result: {
+          ...summary,
+          status: 'part_not_found' as const,
+          guidance: 'Omit part to get the outline, then use a returned selector.',
+        },
+      };
+    return {
+      source: credit,
+      result: {
+        ...summary,
+        status: 'part' as const,
+        selector: match.selector,
+        heading: match.heading,
+        text: markdown(match.section, summary.uri),
+      },
+    };
   },
 });

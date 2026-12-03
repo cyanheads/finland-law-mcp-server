@@ -8,7 +8,7 @@ import type { Element } from '@xmldom/xmldom';
 import { getDocument } from './client.js';
 import { enactedChapterScope } from './enacted-chapter-scope.js';
 import { actNumber, amendmentRows, statuteBasics, statuteLabel } from './statute-metadata.js';
-import { attr, children, expressionUri, first, markdown, plain } from './xml.js';
+import { attr, children, expressionUri, first, markdown, plain, subsectionMarker } from './xml.js';
 
 type Snapshot = ReturnType<typeof statuteSnapshot>;
 /** Source facts attached to one resolved or unresolved structural path. */
@@ -47,10 +47,21 @@ type Resolution = {
   heading?: string | undefined;
   label?: string | undefined;
   snapshot_variants?: SnapshotVariant[] | undefined;
+  composedParts?: Resolution[] | undefined;
   evidence: Evidence[];
   issues: Issue[];
   state: 'effective' | 'future' | 'absent' | 'repealed' | 'snapshot';
 };
+
+function uniqueIssues(issues: Issue[]): Issue[] {
+  const seen = new Set<string>();
+  return issues.filter(({ path, reason }) => {
+    const key = `${path}\0${reason}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 const structural = new Set<string | null>([
   'chapter',
@@ -63,6 +74,7 @@ const structural = new Set<string | null>([
 ]);
 const fragments = new Set<string | null>([
   'heading',
+  'crossHeading',
   'subheading',
   'num',
   'content',
@@ -70,6 +82,9 @@ const fragments = new Set<string | null>([
   'wrapUp',
   'list',
   'blockList',
+  'block',
+  'hcontainer',
+  'tblock',
   'p',
 ]);
 
@@ -244,20 +259,17 @@ export function statuteHistory(
   const expressionPrefix = latest.uri.slice(0, latest.uri.lastIndexOf('@') + 1);
   const cache = new Map<string, Promise<Snapshot | undefined>>();
   const enactedScopes = new Map<string, Promise<ReadonlySet<string> | undefined>>();
-  let scopeDeadline: AbortSignal | undefined;
   if (latest.label) cache.set(latest.label, Promise.resolve(latest));
 
   function amendmentScope(uri: string) {
     let scope = enactedScopes.get(uri);
     if (!scope && enactedScopes.size < 6) {
-      scopeDeadline ??= AbortSignal.timeout(6_000);
-      const deadline = scopeDeadline;
-      scope = getDocument(`${uri}/fin@`, AbortSignal.any([signal, deadline]))
+      scope = getDocument(`${uri}/fin@`, signal, { attemptTimeoutMs: 6_000 })
         .then((doc) => doc && enactedChapterScope(doc, finnishTitle))
         .catch((error: unknown): undefined => {
           signal.throwIfAborted();
           // Only a validated enactment can disprove overlap. Retain conflicting_effect on source failures.
-          if (deadline.aborted || error instanceof McpError) return;
+          if (error instanceof McpError) return;
           throw error;
         });
       enactedScopes.set(uri, scope);
@@ -565,13 +577,13 @@ export function statuteHistory(
               ...predecessor.evidence,
               ...unresolved.map((entry) => cite(currentOverlay.source, entry.path, entry.version)),
             ],
-            issues: [
+            issues: uniqueIssues([
               ...predecessor.issues,
               ...unresolved.map((entry) => ({
                 path: entry.path,
                 reason: 'ambiguous_element_identity' as const,
               })),
-            ],
+            ]),
             state: repeal && predecessor.state === 'effective' ? 'effective' : 'future',
           };
         }
@@ -643,7 +655,7 @@ export function statuteHistory(
         ),
       ),
     );
-    const issueList = resolved.flatMap((part) => part.issues);
+    const issueList = uniqueIssues(resolved.flatMap((part) => part.issues));
     const childEvidence = resolved
       .flatMap((part) => part.evidence)
       .filter(
@@ -665,12 +677,19 @@ export function statuteHistory(
           part.issues.length > 0 ||
           part.text !== markdown(part.node, snapshot.uri),
       );
+    const composed = altered ? resolved.flatMap((part) => part.text || []).join('\n\n') : undefined;
     return {
       ...base,
       heading: selectedHeading
         ? selectedHeading.text && (plain(selectedHeading.node) || undefined)
         : heading,
-      text: altered ? resolved.flatMap((part) => part.text || []).join('\n\n') : raw(),
+      text:
+        composed === undefined
+          ? raw()
+          : composed && node.localName === 'subsection'
+            ? subsectionMarker(node) + composed
+            : composed,
+      composedParts: altered && node.localName === 'chapter' ? resolved : undefined,
       evidence: [evidence, ...childEvidence],
       issues: issueList,
       state: asof ? 'effective' : 'snapshot',

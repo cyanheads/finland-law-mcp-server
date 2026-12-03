@@ -22,11 +22,11 @@ import {
   decisionSlug,
   inputLanguage,
   type Language,
-  languages,
   proposalSlug,
 } from '../../../services/finlex/vocabulary.js';
 import { expressionUri } from '../../../services/finlex/xml.js';
 import { readBatch } from './read-batch.js';
+import { citationProvisionInput, statuteCandidate } from './statute-schemas.js';
 
 const result = z
   .discriminatedUnion('status', [
@@ -41,34 +41,7 @@ const result = z
         title: z.string().optional().describe('Source document title when recorded.'),
         uri: z.string().describe('The exact Finlex Akoma Ntoso expression URI.'),
         ecli: z.string().optional().describe('European Case Law Identifier recorded by Finlex.'),
-        provision_input: z
-          .object({
-            statute: z.string().describe('Canonical statute number.'),
-            collection: z.enum(['consolidated', 'as_enacted']).describe('Statute collection.'),
-            language: z.enum(languages).describe('Expression language.'),
-            provisions: z
-              .array(
-                z
-                  .object({
-                    chapter: z.string().optional().describe('Chapter identifier.'),
-                    section: z.string().describe('Section identifier.'),
-                    subsection: z
-                      .number()
-                      .int()
-                      .positive()
-                      .optional()
-                      .describe('Subsection within the section.'),
-                    item: z
-                      .number()
-                      .int()
-                      .positive()
-                      .optional()
-                      .describe('Item within its selected scope.'),
-                  })
-                  .describe('One cited provision address.'),
-              )
-              .describe('The requested address. Check its availability with filaw_get_provision.'),
-          })
+        provision_input: citationProvisionInput
           .optional()
           .describe('Input for filaw_get_provision when a provision address was cited.'),
       })
@@ -77,17 +50,7 @@ const result = z
       .object({
         status: z.literal('ambiguous').describe('More than one statute matched.'),
         citation: z.string().describe('The original citation.'),
-        candidates: z
-          .array(
-            z
-              .object({
-                number: z.string().describe('Canonical statute number.'),
-                uri: z.string().describe('Exact expression URI.'),
-                title: z.string().optional().describe('Source title when recorded.'),
-              })
-              .describe('One candidate Finlex expression.'),
-          )
-          .describe('Matching Finlex expressions.'),
+        candidates: z.array(statuteCandidate).describe('Matching Finlex expressions.'),
         guidance: z.string().describe('How to disambiguate the citation.'),
       })
       .describe('Citation matches multiple statutes.'),
@@ -171,12 +134,12 @@ async function lookup(
     number: resolved.number,
     uri: resolved.uri,
     ...(title && { title }),
-    ...(id.address && {
+    ...(id.provisions && {
       provision_input: {
         statute: resolved.number,
         collection: id.collection,
         language,
-        provisions: [id.address],
+        provisions: id.provisions,
       },
     }),
   };

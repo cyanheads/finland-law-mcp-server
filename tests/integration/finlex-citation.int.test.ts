@@ -6,9 +6,16 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
+import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/filaw-lookup-citation.tool.js';
-import { parseAddress, parseDecisionCitation } from '@/services/finlex/citation-grammar.js';
+import {
+  parseAddress,
+  parseDecisionCitation,
+  parseStatuteCitation,
+} from '@/services/finlex/citation-grammar.js';
+import { resolveStatute } from '@/services/finlex/identity.js';
+import { expression as document, stubFinlex } from './document-fixtures.js';
 
 const base = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const statuteRoot = '/akn/fi/act/statute-consolidated';
@@ -34,6 +41,170 @@ function expression(uri: string, title?: string, ecli?: string): Response {
 }
 
 describe('Finlex reference and citation contracts', () => {
+  it('preserves the original statute title and normalized single address', () => {
+    expect(parseStatuteCitation('Suomen perustuslaki 3 §')).toMatchObject({
+      statute: 'Suomen perustuslaki',
+      collection: 'consolidated',
+    });
+    expect(parseAddress('7 kap. 3 a § 2 mom. 1 punkten')).toEqual({
+      chapter: '7',
+      section: '3a',
+      subsection: 2,
+      item: 1,
+    });
+  });
+
+  it('parses complete provision lists and compact suffixes', () => {
+    expect(parseStatuteCitation('Suomen perustuslaki 3 §, 20 § och 21 § 1 momentti')).toEqual({
+      statute: 'Suomen perustuslaki',
+      collection: 'consolidated',
+      provisions: [{ section: '3' }, { section: '20' }, { section: '21', subsection: 1 }],
+    });
+    expect(parseStatuteCitation('TSL 7:3 2 mom. 1 kohta')).toMatchObject({
+      provisions: [{ chapter: '7', section: '3', subsection: 2, item: 1 }],
+    });
+    expect(parseStatuteCitation('PL 3 §, RL 4 §')).toBeUndefined();
+    expect(parseStatuteCitation('PL 3 § ja 20 §,')).toBeUndefined();
+  });
+
+  it('uses a dated repeal reference to distinguish exact-title candidates', async () => {
+    const title = 'Kaksiosainen testilaki';
+    const older = `${statuteRoot}/1970/777/fin@19990001`;
+    const newer = `${statuteRoot}/2001/777/fin@20010001`;
+    const body = `<preface><p><docTitle>${title}</docTitle></p></preface>`;
+    const metadata = (flag: boolean, date: string, extra = '') =>
+      `<proprietary><isInForce value="${flag}"/><inForce><dateEntryIntoForce date="${date}"/></inForce>${extra}</proprietary>`;
+    const http = stubFinlex([
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=Kaksiosainen+testilaki`,
+        respond: Response.json([{ akn_uri: older }, { akn_uri: newer }]),
+      },
+      {
+        match: base + older,
+        respond: new Response(
+          document(older, body, {
+            meta: metadata(
+              false,
+              '1971-01-01',
+              '<repealedBy><statuteReference><ref href="/akn/fi/act/statute-consolidated/2001/777">777/2001</ref><inForce><dateEntryIntoForce date="2001-06-01"/></inForce></statuteReference></repealedBy>',
+            ),
+          }),
+        ),
+      },
+      {
+        match: base + newer,
+        respond: new Response(document(newer, body, { meta: metadata(true, '2001-06-01') })),
+      },
+      {
+        match: `${base + statuteRoot}/list?documentNumber=777&startYear=2001&endYear=2001&limit=10`,
+        respond: Response.json([{ akn_uri: newer }]),
+      },
+      {
+        match: `${base + statuteRoot}/2001/777/swe@latest`,
+        respond: new Response(null, { status: 404 }),
+      },
+    ]);
+    try {
+      const result = await runToolContract(lookupCitationTool, { citations: [title] });
+      expectTextParity(result);
+      expect(result.structuredContent).toMatchObject({
+        results: [
+          {
+            status: 'ambiguous',
+            candidates: [
+              {
+                number: '777/1970',
+                is_in_force: false,
+                effective_from: '1971-01-01',
+                effective_to: '2001-05-31',
+              },
+              { number: '777/2001', is_in_force: true, effective_from: '2001-06-01' },
+            ],
+          },
+        ],
+      });
+      const signal = new AbortController().signal;
+      for (const [date, year] of [
+        ['2001-05-31', '1970'],
+        ['2001-06-01', '2001'],
+      ] as const) {
+        expect(await resolveStatute(title, 'consolidated', 'fin', signal, date)).toMatchObject({
+          status: 'found',
+          number: `777/${year}`,
+        });
+      }
+      const date = '2001-06-01';
+      const provisions = Array.from({ length: 11 }, () => ({ section: '1' }));
+      const read = await runToolContract(filawGetProvision, {
+        statute: title,
+        asof: date,
+        provisions,
+      });
+      expectTextParity(read);
+      expect(read.structuredContent).toMatchObject({
+        status: 'found',
+        statute: '777/2001',
+        asof: date,
+        deferred: [{ section: '1' }],
+        notices: [
+          'Selected 777/2001 for 2001-06-01. Other title matches: 777/1970.',
+          'Processed the first 10 selectors. Send the deferred selectors in another call.',
+        ],
+      });
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('keeps a title collision ambiguous if an out-of-force candidate lacks a repeal date', async () => {
+    const title = 'Päivää vailla';
+    const first = `${statuteRoot}/1890/911/fin@19990100`;
+    const second = `${statuteRoot}/1990/911/fin@20000100`;
+    const body = `<preface><p><docTitle>${title}</docTitle></p></preface>`;
+    const http = stubFinlex([
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=P%C3%A4iv%C3%A4%C3%A4+vailla`,
+        respond: Response.json([{ akn_uri: first }, { akn_uri: second }]),
+      },
+      {
+        match: base + first,
+        respond: new Response(
+          document(first, body, {
+            meta: '<proprietary><isInForce value="false"/><inForce><dateEntryIntoForce date="1890-01-01"/></inForce></proprietary>',
+          }),
+        ),
+      },
+      {
+        match: base + second,
+        respond: new Response(
+          document(second, body, {
+            meta: '<proprietary><isInForce value="true"/><inForce><dateEntryIntoForce date="1990-01-01"/></inForce></proprietary>',
+          }),
+        ),
+      },
+    ]);
+    try {
+      const read = await runToolContract(filawGetProvision, {
+        statute: title,
+        asof: '2020-01-01',
+        provisions: ['1 §'],
+      });
+      expectTextParity(read);
+      expect(read.structuredContent).toMatchObject({
+        status: 'ambiguous',
+        candidates: [
+          { number: '911/1890', is_in_force: false },
+          { number: '911/1990', is_in_force: true },
+        ],
+      });
+      expect(
+        filawGetProvision.output.parse(read.structuredContent).candidates?.[0]?.effective_to,
+      ).toBeUndefined();
+      expect(http.calls).toHaveLength(3);
+    } finally {
+      http.restore();
+    }
+  });
   it.each([
     ['KKO:1930-II-255', 'KKO', 'precedent', '1930', 'II-255'],
     ['KKO:1981-II-81', 'KKO', 'precedent', '1981', 'II-81'],
@@ -272,7 +443,7 @@ describe('Finlex reference and citation contracts', () => {
               { number: '39-001/1889', uri: first, title: 'Rikoslaki' },
               { number: '39-101/1889', uri: second, title: 'RIKOSLAKI' },
             ],
-            guidance: 'Choose the exact statute number including its suffix from the candidates.',
+            guidance: `${citation === 'Rikoslaki' ? '2 acts share this title. ' : ''}Choose the exact statute number including its suffix from the candidates.`,
           },
         ]);
         const text = JSON.stringify(run.content);

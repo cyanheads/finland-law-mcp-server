@@ -94,7 +94,13 @@ async function select(input: Selection, signal: AbortSignal) {
   }
   const asof =
     input.collection === 'consolidated' && !version ? (date ?? helsinkiToday()) : undefined;
-  const identity = await resolveStatute(input.statute, input.collection, input.language, signal);
+  const identity = await resolveStatute(
+    input.statute,
+    input.collection,
+    input.language,
+    signal,
+    date,
+  );
   const selector = {
     collection: input.collection,
     language: input.language,
@@ -119,7 +125,9 @@ async function select(input: Selection, signal: AbortSignal) {
     return {
       status: 'not_found' as const,
       found: false as const,
-      guidance: identityGuidance,
+      guidance: version
+        ? 'Use filaw_list_amendments with this statute and language to find served version labels.'
+        : identityGuidance,
       ...selector,
     };
   const snapshot = statuteSnapshot(doc);
@@ -148,6 +156,7 @@ async function select(input: Selection, signal: AbortSignal) {
       title_fin: input.language === 'fin' ? title : alternate,
       title_swe: input.language === 'swe' ? title : alternate,
       authoritative: basics.authoritative,
+      ...(identity.notice && { notices: [identity.notice] }),
       as_enacted: consolidated
         ? originalReference(work, input.language, identity.number)
         : undefined,
@@ -157,10 +166,11 @@ async function select(input: Selection, signal: AbortSignal) {
   };
 }
 
-function numberOf(node: Element, tag: string): string | undefined {
+function numberOf(node: Element, tag: string, allowPath = true): string | undefined {
   const display = plain(children(node, 'num')[0]);
   const match = /^(\d+(?:\s*[a-z])?)(?=\s*(?:§|luku|kap\.?|\)|\.|$))/iu.exec(display);
   if (match?.[1]) return normalizeIdentifier(match[1]);
+  if (!allowPath) return;
   return new RegExp(`(?:^|__)${tag}_([\\w-]+)$`).exec(elementPath(node) ?? '')?.[1];
 }
 
@@ -174,6 +184,7 @@ function addressOf(section: Element): Address | undefined {
 function resolveAddress(
   sections: Element[],
   address: Address,
+  numberedItems = false,
 ): { node: Element; address: Address }[] {
   const sectionId = normalizeIdentifier(address.section);
   const chapter = address.chapter && normalizeIdentifier(address.chapter);
@@ -201,7 +212,10 @@ function resolveAddress(
         .filter((item) => {
           const path = elementPath(item) ?? '';
           const tag = item.localName === 'paragraph' ? 'para' : item.nodeName;
-          return !path.includes('__subpara_') && Number(numberOf(item, tag)) === address.item;
+          return (
+            !path.includes('__subpara_') &&
+            Number(numberOf(item, tag, !numberedItems)) === address.item
+          );
         })
         .map((node) => ({
           node,
@@ -260,19 +274,54 @@ export async function getProvision(
       let matches = resolveAddress(snapshot.sections, address);
       let source = snapshot;
       let branch: string | undefined;
-      if (matches.length < 2 && identity.asof && (address.subsection || address.item)) {
+      if (identity.asof && (address.subsection || address.item)) {
         const candidates = resolveAddress(snapshot.sections, {
           section: address.section,
           chapter: address.chapter,
         });
         const group = versionGroup(candidates.map(({ node }) => node));
+        // A structural paragraph ID can belong to an unnumbered clause following a list.
+        // It must not shadow a numbered item in another branch.
+        if (group && address.item) {
+          matches = resolveAddress(
+            candidates.map(({ node }) => node),
+            address,
+            true,
+          );
+        }
         const first = candidates[0];
-        if (first && (group || (!matches.length && candidates.length === 1))) {
+        if (
+          matches.length < 2 &&
+          first &&
+          (group || (!matches.length && candidates.length === 1))
+        ) {
           const parent = await history.resolve(first.node);
           if (parent.snapshot !== snapshot || group) {
             source = parent.snapshot;
-            matches = resolveAddress([parent.node], address);
+            matches = resolveAddress([parent.node], address, Boolean(group));
             branch = group && parent.label;
+          }
+          if (
+            group &&
+            !matches.length &&
+            parent.label &&
+            parent.state !== 'snapshot' &&
+            parent.snapshot_variants?.length
+          ) {
+            // An active branch can omit a descendant that appears in an adopted replacement.
+            const pending = parent.snapshot_variants.toSorted((a, b) =>
+              a.label.localeCompare(b.label),
+            );
+            for (const { label } of pending) {
+              const candidate = group.find((variant) => variant.label === label);
+              if (!candidate || candidate.node === parent.node) continue;
+              const adopted = resolveAddress([candidate.node], address, true);
+              if (!adopted.length) continue;
+              source = snapshot;
+              matches = adopted;
+              branch = label;
+              break;
+            }
           }
           if (parent.issues.length && (!matches.length || (group && !parent.label))) {
             return {
@@ -355,6 +404,60 @@ export async function getProvision(
   };
 }
 
+type ChapterResolution = Awaited<ReturnType<ReturnType<typeof statuteHistory>['resolve']>>;
+
+function chapterWording(
+  chapter: ChapterResolution,
+  number: string | undefined,
+  sections: {
+    path?: string | undefined;
+    wording?: string | undefined;
+    snapshot_variants?: { label: string; wording?: string | undefined }[] | undefined;
+  }[],
+): string | undefined {
+  if (!chapter.text || chapter.snapshot_variants?.length || chapter.state === 'repealed')
+    return chapter.text;
+  const sectionsByPath = Map.groupBy(sections, ({ path }) => path);
+  const represented = (node: Element, text: string): boolean => {
+    if (node.localName === 'section') {
+      const path = elementPath(node);
+      return Boolean(
+        path &&
+          sectionsByPath
+            .get(path)
+            ?.some(
+              ({ wording, snapshot_variants }) =>
+                wording === text || snapshot_variants?.some((variant) => variant.wording === text),
+            ),
+      );
+    }
+    if (node.localName === 'heading') return text === chapter.heading;
+    return (
+      node.localName === 'num' &&
+      Boolean(number && /^\d+(?:\s*[a-z])?\s*(?:luku|kap\.?|\.)?$/iu.test(text)) &&
+      numberOf(chapter.node, 'chp') === number
+    );
+  };
+  if (chapter.composedParts) {
+    const residual = chapter.composedParts
+      .flatMap(({ node, text }) => (text && !represented(node, text) ? [text] : []))
+      .join('\n\n');
+    return residual || undefined;
+  }
+  const residual = markdown(chapter.node, chapter.snapshot.uri, false, (node) => {
+    const isIdentity =
+      node.parentElement === chapter.node &&
+      (node.localName === 'heading' || node.localName === 'num');
+    const isRepresentedSection =
+      node.localName === 'section' && sectionsByPath.has(elementPath(node));
+    return (
+      (isIdentity || isRepresentedSection) &&
+      represented(node, markdown(node, chapter.snapshot.uri))
+    );
+  });
+  return residual || undefined;
+}
+
 /** Expose the selected statute's outline, chapter, or published commencement blocks. */
 export async function getStatute(
   input: Selection & { part?: string | undefined; include_evidence?: boolean | undefined },
@@ -399,20 +502,17 @@ export async function getStatute(
     return { ...base, status: 'found' as const, commencement: blocks };
   }
   const evidence = evidenceIndex();
-  const summarize = async (node: Element) => {
-    const result = await history.resolve(node);
-    return {
-      heading: result.heading,
-      path: elementPath(node),
-      state: result.issues.length ? ('unresolved' as const) : result.state,
-      evidence: chapter || input.include_evidence ? evidence.rows(result.evidence) : undefined,
-      unresolved: result.issues,
-      wording: chapter ? result.text : undefined,
-      snapshot_variants: chapter
-        ? result.snapshot_variants
-        : result.snapshot_variants?.map(({ label, effective_from }) => ({ label, effective_from })),
-    };
-  };
+  const summarize = (node: Element, result: ChapterResolution) => ({
+    heading: result.heading,
+    path: elementPath(node),
+    state: result.issues.length ? ('unresolved' as const) : result.state,
+    evidence: chapter || input.include_evidence ? evidence.rows(result.evidence) : undefined,
+    unresolved: result.issues,
+    wording: chapter ? result.text : undefined,
+    snapshot_variants: chapter
+      ? result.snapshot_variants
+      : result.snapshot_variants?.map(({ label, effective_from }) => ({ label, effective_from })),
+  });
   const chapterId = chapter && normalizeIdentifier(chapter);
   const chosen = logicalSiblings(
     chapterId
@@ -429,19 +529,36 @@ export async function getStatute(
   }: {
     node: Element;
     address: Address | undefined;
-  }) => ({ address, ...(await summarize(node)) });
+  }) => ({ address, ...summarize(node, await history.resolve(node)) });
   const chapterRows = await Promise.all(
     chosen.map(async (node) => {
       const number = numberOf(node, 'chp');
-      const [details, sections] = await Promise.all([
-        chapter
-          ? summarize(node)
-          : {
-              heading: plain(children(node, 'heading')[0]) || undefined,
-              path: elementPath(node),
-            },
+      const [result, sections] = await Promise.all([
+        chapter ? history.resolve(node) : undefined,
         Promise.all((sectionsByChapter.get(number) ?? []).map(summarizeSection)),
       ]);
+      if (!result) {
+        return {
+          number,
+          heading: plain(children(node, 'heading')[0]) || undefined,
+          path: elementPath(node),
+          sections,
+        };
+      }
+      const details = summarize(node, result);
+      const sectionEvidence = new Set(
+        sections.flatMap((section) => section.evidence?.map((row) => JSON.stringify(row)) ?? []),
+      );
+      const sectionIssues = new Set(
+        sections.flatMap((section) => section.unresolved.map((row) => JSON.stringify(row))),
+      );
+      details.evidence = details.evidence?.filter(
+        (row) => !sectionEvidence.has(JSON.stringify(row)),
+      );
+      details.unresolved = details.unresolved.filter(
+        (row) => !sectionIssues.has(JSON.stringify(row)),
+      );
+      details.wording = chapterWording(result, number, sections);
       return { number, ...details, sections };
     }),
   );

@@ -139,17 +139,26 @@ function literalMarkdown(text: string): string {
     .replace(/&(?=(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z\d]*);)/gu, '\\&');
 }
 
+/** Render the source position of an implicitly numbered subsection. */
+export function subsectionMarker(node: Element): string {
+  const parent = node.parentElement;
+  const position = parent ? children(parent, 'subsection').indexOf(node) + 1 : 0;
+  return position && !children(node, 'num').length ? `(${position}) ` : '';
+}
+
 /** Preserve mixed-content order, numbered structures, emphasis and source references. */
 export function markdown(
   node: Element | undefined,
   expression: string,
   compareWording = false,
+  omit?: (node: Element) => boolean,
 ): string {
   function render(current: Node): string {
     if (!element(current))
       return current.nodeType === 3 || current.nodeType === 4
         ? literalMarkdown((current.nodeValue ?? '').replace(/[\t\n\r ]+/gu, ' '))
         : '';
+    if (omit?.(current)) return '';
     const tag = current.localName;
     const content = Array.from(current.childNodes, render).join('');
     const inner = content.trim();
@@ -163,12 +172,8 @@ export function markdown(
       if (compareWording && tag !== 'img') return label;
       return target ? `${tag === 'img' ? '!' : ''}[${label}](<${target}>)` : label;
     }
-    if (tag === 'subsection') {
-      const parent = current.parentElement;
-      const position = parent ? children(parent, 'subsection').indexOf(current) + 1 : 0;
-      return `\n\n${position && !children(current, 'num').length ? `(${position}) ` : ''}${inner}\n\n`;
-    }
-    if (tag === 'heading' || tag === 'num') return `\n\n${inner}\n\n`;
+    if (tag === 'subsection') return `\n\n${subsectionMarker(current)}${inner}\n\n`;
+    if (tag === 'heading' || tag === 'crossHeading' || tag === 'num') return `\n\n${inner}\n\n`;
     if (tag === 'td' || tag === 'th') return `${inner}  `;
     return tag && blocks.has(tag) ? `\n\n${inner}\n\n` : content;
   }

@@ -8,6 +8,7 @@ import type { Element } from '@xmldom/xmldom';
 import {
   parseDecisionCitation,
   parseNumberYear,
+  parseProvisionList,
   parseStatuteCitation,
 } from '../../../services/finlex/citation-grammar.js';
 import { getDocument } from '../../../services/finlex/client.js';
@@ -16,7 +17,11 @@ import {
   decisionSummary,
   decisionSummarySchema,
 } from '../../../services/finlex/document-metadata.js';
-import { decisionExpression, decisionNumber } from '../../../services/finlex/routes.js';
+import {
+  decisionExpression,
+  decisionNumber,
+  documentPath,
+} from '../../../services/finlex/routes.js';
 import {
   decisionCourts,
   decisionSlug,
@@ -37,6 +42,7 @@ import {
   sourceLink,
 } from '../../../services/finlex/xml.js';
 import { readBatch } from './read-batch.js';
+import { citationProvisionInput } from './statute-schemas.js';
 
 const parts = ['introduction', 'background', 'arguments', 'motivation', 'decision'] as const;
 const selection = z
@@ -69,26 +75,56 @@ const citationSchema = z
   .object({
     text: z.string().describe('Provision citation as published.'),
     url: z.string().optional().describe('Resolved Finlex link when available.'),
+    provision_input: citationProvisionInput
+      .extend({ asof: z.iso.date().describe('Decision issue date.') })
+      .optional()
+      .describe('Input for filaw_get_provision to read the cited wording as of the decision date.'),
   })
   .describe('One provision cited in the headnote.');
-function citations(intro: Element | undefined, uri: string, language: Language) {
+function citations(intro: Element | undefined, uri: string, language: Language, date?: string) {
   const items = new Map<string, z.infer<typeof citationSchema>>();
+  const asof =
+    date && !date.startsWith('0000-') && z.iso.date().safeParse(date).success ? date : undefined;
   for (const p of desc(intro, 'p')) {
     const text = plain(p);
     for (const ref of desc(p, 'ref')) {
       const label = plain(ref);
       const href = attr(ref, 'href');
-      if (!label || !href || !(text.includes('§') || parseStatuteCitation(label)?.address))
-        continue;
+      if (!label || !href) continue;
+      const cited = parseStatuteCitation(label);
+      const provisions = cited?.provisions ?? parseProvisionList(label);
+      if (!text.includes('§') && !provisions) continue;
       const url = sourceLink(href, uri);
-      if (url) items.set(label, { text: label, url });
+      if (!url) continue;
+      const target = url.split('#')[0] ?? '';
+      const path = documentPath(target) ?? documentPath(`${target}/${language}@`);
+      const [, , , family, collection, year, number] = path?.split('/') ?? [];
+      const row: z.infer<typeof citationSchema> = { text: label, url };
+      if (
+        asof &&
+        provisions &&
+        cited?.collection !== 'as_enacted' &&
+        family === 'act' &&
+        collection === statuteSlugs.consolidated &&
+        year &&
+        number
+      ) {
+        row.provision_input = {
+          statute: `${number}/${year}`,
+          collection: 'consolidated',
+          language,
+          asof,
+          provisions,
+        };
+      }
+      items.set(label, row);
     }
     // Finlex also publishes unlinked citations in standalone headnote paragraphs.
     if (items.has(text) || /[.!?](?:\s|$)/u.test(text.replace(/\b(?:mom|kap)\./giu, ''))) continue;
     const citation = parseStatuteCitation(text);
-    if (!citation?.address && !text.includes('§')) continue;
+    if (!citation?.provisions && !text.includes('§')) continue;
     const row: z.infer<typeof citationSchema> = { text };
-    if (citation?.address) {
+    if (citation?.provisions) {
       const known = knownStatuteNumber(citation.statute);
       const id = parseNumberYear(known ?? citation.statute);
       // A bare legacy number can denote multiple distinct instruments.
@@ -99,6 +135,21 @@ function citations(intro: Element | undefined, uri: string, language: Language) 
           `/akn/fi/act/${slug}/${id.year}/${id.number}/${language}@${suffix}`,
           uri,
         );
+      }
+      const statute =
+        known ??
+        (id?.number.includes('-') ? citation.statute : undefined) ??
+        (citation.statute.toLowerCase() === 'suomen perustuslaki'
+          ? knownStatuteNumber('PL')
+          : undefined);
+      if (statute && asof && citation.collection === 'consolidated') {
+        row.provision_input = {
+          statute,
+          collection: citation.collection,
+          language,
+          asof,
+          provisions: citation.provisions,
+        };
       }
     }
     items.set(text, row);
@@ -294,7 +345,7 @@ export const getDecisionTool = tool('filaw_get_decision', {
           selector,
           collection: item.type,
           headnote: intro ? markdown(intro, summary.uri) : undefined,
-          cited_provisions: citations(intro, summary.uri, item.language),
+          cited_provisions: citations(intro, summary.uri, item.language, summary.date),
           sections: published.filter((row) => !requested || requested.has(row.name)),
           missing_sections: (sections ?? []).filter(
             (name) => !published.some((row) => row.name === name),

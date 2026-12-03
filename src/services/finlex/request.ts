@@ -149,7 +149,7 @@ export function request<T>(
   accept: 'application/json' | 'application/xml',
   signal: AbortSignal,
   parse: (body: string, sizeBytes: number) => T,
-  options: { limitBytes: number; onMissing?: () => T },
+  options: { limitBytes: number; onMissing?: () => T; attemptTimeoutMs?: number },
 ): Promise<T> {
   return withRetry(
     (attempt) =>
@@ -157,7 +157,7 @@ export function request<T>(
         async (queuedSignal) => {
           const attemptSignal = AbortSignal.any([
             queuedSignal,
-            AbortSignal.timeout(attemptTimeoutMs),
+            AbortSignal.timeout(options.attemptTimeoutMs ?? attemptTimeoutMs),
           ]);
           let response: Response;
           let body: Awaited<ReturnType<typeof readBody>> | undefined;

@@ -9,6 +9,7 @@ import {
   decisionCourts,
   decisionSlugs,
   languages,
+  proposalArchiveStartYear,
   proposalSlug,
   provisionGrammar,
   statuteAliases,
@@ -50,7 +51,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
       )
       .describe('Supported Finlex collections and court/type combinations.'),
     statute_types: terms.describe('Statute type filters, including Finnish aliases.'),
-    statute_categories: terms.describe('Known Statute Book categories.'),
+    statute_categories: terms.describe('Finlex slugs for the as_enacted statute category filter.'),
     numbering: z
       .array(
         z
@@ -127,7 +128,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         ),
       ],
       statute_types: [...statuteTypes],
-      statute_categories: [...statuteCategories],
+      statute_categories: Object.values(statuteCategories),
       numbering: [
         {
           kind: 'statute',
@@ -189,7 +190,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
       })),
       search: {
         keywords:
-          'Finlex keywords are exact labels. Find a label on a related document. Decision searches also try initial capitalization if the lowercase query is empty.',
+          'Finlex keywords are exact labels. Find a label on a related document. Statute and decision searches also try initial capitalization if the lowercase query is empty.',
         order: 'Pages run oldest first by year and number.',
         cursor:
           'Pass next_cursor back with the same search inputs. A short page ends the list. Finlex supplies no total.',
@@ -199,6 +200,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         'Consolidated snapshots may contain adopted wording before its effective date. Statute Book expressions carry enacted wording.',
         'Finlex publishes KKO summaries before 1980 and full decision text from 1980.',
         'The KHO decision summary archive starts in 1946.',
+        `The government proposal archive starts in ${proposalArchiveStartYear}.`,
         'Foreign-language translations are PDFs and can reflect an earlier amendment than the original Finnish or Swedish text.',
         'Search covers document metadata and exact keywords. Finlex provides no full-text search through this API.',
       ],

@@ -96,7 +96,11 @@ function parsedKey(node: Element): string {
 }
 
 /** Retrieve one validated, resolved Finlex expression. An upstream 404 is a lookup miss. */
-export async function getDocument(uri: string, signal: AbortSignal): Promise<Element | undefined> {
+export async function getDocument(
+  uri: string,
+  signal: AbortSignal,
+  options: { attemptTimeoutMs?: number } = {},
+): Promise<Element | undefined> {
   signal.throwIfAborted();
   const path = documentPath(uri);
   if (!path) throw invalidParams('Expected a supported Finlex expression URI.');
@@ -121,7 +125,7 @@ export async function getDocument(uri: string, signal: AbortSignal): Promise<Ele
         throw sourceShapeError('Finlex returned a different expression than requested.');
       return rememberDocument(resolved, node, sizeBytes, { alias });
     },
-    { onMissing: () => undefined, limitBytes: responseLimits.expression },
+    { onMissing: () => undefined, limitBytes: responseLimits.expression, ...options },
   );
 }
 

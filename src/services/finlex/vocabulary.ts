@@ -68,6 +68,9 @@ export function decisionSlug(court: DecisionCourt, type: DecisionType): string |
 export const proposalSlug = 'government-proposal';
 export const translationSlug = 'statute-foreign-language-translation';
 
+/** First year in the Finlex open-data government proposal archive. */
+export const proposalArchiveStartYear = 1992;
+
 /** Finlex statute type filters and Finnish aliases. */
 export const statuteTypes = [
   { slug: 'act', label: 'Laki' },
@@ -77,10 +80,10 @@ export const statuteTypes = [
 ] as const;
 
 /** Known Statute Book categories recorded in Finlex metadata. */
-export const statuteCategories = [
-  { slug: 'new-statute', label: 'Uusi säädös' },
-  { slug: 'amending-statute', label: 'Muutossäädös' },
-] as const;
+export const statuteCategories = {
+  new_statute: { slug: 'new-statute', label: 'Uusi säädös' },
+  amending_statute: { slug: 'amending-statute', label: 'Muutossäädös' },
+} as const;
 
 /** Server-maintained act abbreviations and common inflected forms. */
 export const statuteAliases = [

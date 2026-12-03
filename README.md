@@ -13,9 +13,15 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/finland-law-mcp-server/releases/latest/download/finland-law-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=finland-law-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvZmlubGFuZC1sYXctbWNwLXNlcnZlciJdfQ%3D%3D) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22finland-law-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Ffinland-law-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/finland-law-mcp-server/releases/latest/download/finland-law-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22finland-law-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Ffinland-law-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
+
+</div>
+
+<div align="center">
+
+**Public Hosted Server:** [https://finland-law.caseyjhand.com/mcp](https://finland-law.caseyjhand.com/mcp)
 
 </div>
 
@@ -23,7 +29,7 @@
 
 ## Overview
 
-Finnish legislation, case law, and preparatory works from Finlex Open Data, in Finnish and Swedish. Search statutes, government proposals, and decisions from the Supreme Court (KKO), Supreme Administrative Court (KHO), Labour Court (TT), and Market Court (MAO). Resolve written citations to exact documents. Read a statute as enacted, as consolidated, or as in force on a date, and trace its amendments to their government proposals. Runs as a stdio process or a local Streamable HTTP server.
+Finnish legislation, case law, and preparatory works from Finlex Open Data, in Finnish and Swedish. Search statutes, government proposals, and decisions from the Supreme Court (KKO), Supreme Administrative Court (KHO), Labour Court (TT), and Market Court (MAO). Resolve written citations to exact documents. Read a statute as enacted, as consolidated, or as in force on a date, and trace its amendments to their government proposals. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 ### Tools
 
@@ -31,8 +37,8 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 | Tool | Description |
 |:---|:---|
-| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, type, year, or in-force status |
-| `filaw_search_decisions` | Find KKO, KHO, TT, and MAO decisions by court, collection, exact keyword, or year |
+| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, type, Statute Book category, year, or in-force status |
+| `filaw_search_decisions` | Find KKO, KHO, TT, and MAO decisions by court, collection, diary number, exact keyword, or year |
 | `filaw_search_government_proposals` | Find government proposals by title or year |
 | `filaw_lookup_citation` | Resolve statute, government proposal, and court decision citations, with cited provisions ready for `filaw_get_provision` |
 | `filaw_get_statute` | Read a statute's metadata and outline, one chapter, or its entry-into-force provisions |
@@ -48,13 +54,14 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - `title` (case-insensitive Finnish or Swedish substring), `keyword` (exact, case-sensitive Finlex label), `statute_type` (`act`, `decree`, `decision`, and `announcement` accept case-insensitive Finnish aliases `laki`, `asetus`, `päätös`, and `ilmoitus`), and `in_force`, plus the shared search filters under [Features](#features). Other type slugs go directly to Finlex. Check `filaw_list_reference` when an unlisted type returns no matches.
 - `collection` is `consolidated` (default) or `as_enacted` for the Statute Book; `in_force` works only on `consolidated` and fails as `unsupported_in_force_filter` otherwise
+- For Statute Book acts, `category` accepts `new_statute` or `amending_statute`. An empty first keyword page gets one retry with the first letter capitalized.
 - Rows carry `number`, `uri`, `is_in_force`, `latest_served_version`, `keywords`, and `has_text`, which is `false` for a title-only record
 
 ---
 
 ### `filaw_search_decisions` <sub>tool</sub>
 
-- `court` is required. KKO and KHO default to `precedent` and also publish `other_decision`. KHO also publishes `summary_archive`. TT and MAO each publish a single collection, `decision`. Unavailable combinations return `unsupported_decision_type`. Use exact `keyword` and the shared search filters.
+- `court` is required. KKO and KHO default to `precedent` and also publish `other_decision`. KHO also publishes `summary_archive`. TT and MAO each publish a single collection, `decision`. Unavailable combinations return `unsupported_decision_type`. Use an exact `keyword` or `diary_number` (for example, `S2022/77`) and the shared search filters.
 - An empty first page is retried once with the keyword's first letter capitalized, and a notice says when that matched
 - Rows carry `number`, `uri`, `keywords`, and available `ecli`, `date`, `diary_number`, and `first_paragraph`. Pass the exact `uri` to `filaw_get_decision`.
 
@@ -71,7 +78,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - Accepts statute numbers (`55/2001` or `SK 55/2001` for the Statute Book), exact titles, curated abbreviations with an optional provision (`TSL 7:3`), `HE 157/2000`, published KKO, KHO, TT, and MAO decision numbers, and numeric KKO/KHO ECLIs. Processes the first 25 `citations`. Set `language` to `fin` (default) or `swe`.
 - One result per citation, in input order, with `status` `found`, `ambiguous` (with `candidates`), or `not_found` (with the failing `stage`, `parse` or `lookup`, and `guidance`)
-- A found statute citation that names a provision carries `provision_input`, ready to pass to `filaw_get_provision`
+- A found statute citation can carry several addresses in one `provision_input`, ready to pass to `filaw_get_provision`. Examples include `Suomen perustuslaki 3 §, 20 §` and `TSL 7:3 2 mom.`.
 
 ---
 
@@ -79,6 +86,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - `statute` takes a number, exact title, or curated abbreviation; `collection` is `consolidated` (default) or `as_enacted`; a consolidated read takes `asof` (default: today in Europe/Helsinki) or an exact eight-digit `version`, not both
 - Omit `part` for metadata and a compact outline with section addresses, temporal statuses, and unresolved paths and reasons. Set `include_evidence: true` for per-section evidence. Choose a chapter such as `7 luku` for wording and full evidence, or `entry_into_force` for the original commencement blocks.
+- Read each chapter’s section rows for section wording and evidence. The chapter row carries material specific to the chapter. When acts share a title, candidates include available dates and in-force flags. An explicit `asof` can resolve the title when the dates establish a single match.
 - Metadata includes decrees issued under the act, preparatory works, corrigenda, translations, and the AKN download link. `downloads.pdf` appears when Finlex serves a confirmed PDF for the selected expression. `downloads.pdf_notice` reports inconclusive availability.
 - `status` is `found`, `not_found`, `ambiguous`, `part_not_found`, or `title_only`
 
@@ -104,6 +112,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - Processes the first ten `decisions`, as exact Finlex URIs returned by search, published citations such as `KHO:1985-A-II-80`, `KKO 16/2024`, `TT 2025:1`, and `MAO:1/2025`, numeric KKO/KHO ECLIs, or `{ court, type, year, number }`. A URI selects its expression language. Other selectors use `language` (`fin` or `swe`).
 - Omit `sections` for the whole published body, or pick from `introduction`, `background`, `arguments`, `motivation`, and `decision`; requested sections the record lacks are listed in `missing_sections`
+- A cited provision with a known statute, complete addresses, and decision date can include a ready-to-call `provision_input`. Its `asof` is the decision date. Check which law the court applied to the underlying events.
 - Results carry the headnote, `cited_provisions` with Finlex links where resolvable, and a `notice` when a pre-1980 KKO record has only a heading or short summary. A `not_found` row gives `stage` (`parse` or `lookup`) and `guidance`, with `unsupported_decision_type` where applicable.
 
 ---
@@ -111,6 +120,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 ### `filaw_get_government_proposal` <sub>tool</sub>
 
 - `proposal` as `HE 157/2000` or `157/2000`, in `fin` or `swe`. Omit `part` for the heading outline, then pass a heading `selector` or exact, unique heading. Both outline rows and ambiguous candidates carry published `num` when present, one-based `level` within the outline group, and part size in characters.
+- Use `max_level` to limit outline depth, or `parent` with a heading selector to see its descendants. The filters combine and keep the original selectors. For an empty XML body the detail tool checks whether Finlex serves a separate PDF.
 - `status` is `outline`, `part`, `ambiguous` (repeated heading, with `candidates`), `part_not_found`, `pdf_only` (with the Finlex PDF `url`), `text_unavailable`, or `not_found`; a number without a four-digit year fails as `invalid_proposal`
 
 ---
@@ -118,7 +128,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 ### `filaw_list_reference` <sub>tool</sub>
 
 - Takes an empty object and makes no Finlex request
-- Returns collections and court types, statute type filters, numbering and version-label rules, provision syntax, curated abbreviations, ECLI forms, search and cursor rules, and coverage limits such as KKO full text from 1980 and the KHO summary archive from 1946
+- Returns collections and court types, statute type filters, numbering and version-label rules, provision syntax, curated abbreviations, ECLI forms, search and cursor rules, and coverage limits such as proposals from 1992, KKO full text from 1980 and the KHO summary archive from 1946
 
 ## Features
 
@@ -142,7 +152,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http finland-law-mcp-server https://finland-law.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add finland-law-mcp-server -- npx -y @cyanheads/finland-law-mcp-server
@@ -175,9 +191,15 @@ Finlex needs no API key. For Docker or a source build, see [Running the server](
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
-| `MCP_USAGE_REPORTING` | Set `true` to send the maintainer a daily summary of tool-call counts, failure kinds, and latency. Arguments, outputs, and error messages are never included, and `DO_NOT_TRACK` turns it off. | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

@@ -44,9 +44,11 @@ const writtenAddress = new RegExp(
   'iu',
 );
 const compactAddress = new RegExp(
-  String.raw`^(?:(?<chapter>${provisionIdentifier})\s*:\s*)?(?<section>${provisionIdentifier})$`,
+  String.raw`^(?<chapter>${provisionIdentifier})\s*:\s*(?<section>${provisionIdentifier})${addressSuffix}$`,
   'iu',
 );
+const bareAddress = new RegExp(`^(?<section>${provisionIdentifier})$`, 'iu');
+const listSeparator = /\s*,\s*|\s+(?:ja|och)\s+/iu;
 
 /** Parse a statute number or HE's number and year, preserving suffixes when supplied. */
 export function parseNumberYear(input: string): { year: string; number: string } | undefined {
@@ -118,7 +120,8 @@ export function parseDecisionCitation(input: string):
 /** Parse a compact or written address and normalize section/chapter letter suffixes. */
 export function parseAddress(input: string): Address | undefined {
   const text = input.trim();
-  const groups = (writtenAddress.exec(text) ?? compactAddress.exec(text))?.groups;
+  const groups = (writtenAddress.exec(text) ?? compactAddress.exec(text) ?? bareAddress.exec(text))
+    ?.groups;
   if (!groups?.section) return;
   const { chapter, section, subsection, item } = groups;
   if (
@@ -134,24 +137,53 @@ export function parseAddress(input: string): Address | undefined {
   };
 }
 
-/** Separate a statute selector, collection prefix and optional provision address. */
+/** Parse a complete ordered list of written or compact addresses without accepting fragments. */
+export function parseProvisionList(input: string): Address[] | undefined {
+  const entries = input.split(listSeparator);
+  const provisions = [];
+  let shorthand = false;
+  for (const entry of entries) {
+    const address = parseAddress(entry);
+    if (!address) return undefined;
+    if (/[§:]/u.test(entry)) {
+      if (shorthand && (address.chapter || address.subsection || address.item)) return undefined;
+      shorthand = false;
+    } else {
+      shorthand = true;
+    }
+    provisions.push(address);
+  }
+  return shorthand ? undefined : provisions;
+}
+
+/** Separate a statute selector, collection prefix and optional provision addresses. */
 export function parseStatuteCitation(input: string):
   | {
       statute: string;
       collection: StatuteCollection;
-      address?: Address;
+      provisions?: Address[];
     }
   | undefined {
   const collection = /^SK\s+/i.test(input) ? 'as_enacted' : 'consolidated';
   const body = input.replace(/^(?:SK|L)\s+/i, '').trim();
   if (!body || parseAddress(body)) return;
+  if (!/[§:]/u.test(body)) {
+    if (!body.includes('/') || parseNumberYear(body)) return { statute: body, collection };
+    return;
+  }
   for (const match of body.matchAll(/\s+(?=[1-9])/g)) {
     const end = match.index;
+    const statute = body.slice(0, end).trimEnd();
+    if (
+      /[§:]|,\s*$|\d\s+(?:ja|och)$/iu.test(statute) ||
+      (statute.includes('/') && !parseNumberYear(statute))
+    )
+      break;
     const suffix = body.slice(end).trim();
-    if (!/[§:]/.test(suffix)) continue;
-    const address = parseAddress(suffix);
-    if (address) return { statute: body.slice(0, end).trimEnd(), collection, address };
+    const provisions = parseProvisionList(suffix);
+    if (provisions) return { statute, collection, provisions };
+    const [first] = suffix.split(listSeparator, 1);
+    if (first && parseAddress(first)) return;
   }
-  if (/[§:/]/.test(body) && !parseNumberYear(body)) return;
-  return { statute: body, collection };
+  return undefined;
 }

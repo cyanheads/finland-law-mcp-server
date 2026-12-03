@@ -42,10 +42,6 @@ export const filawGetProvision = tool('filaw_get_provision', {
       .array(provisionSelector)
       .optional()
       .describe('Unprocessed addresses for the next call.'),
-    notices: z
-      .array(z.string())
-      .optional()
-      .describe('Applied batch limit when addresses are deferred.'),
     provisions: z
       .array(
         z
@@ -156,9 +152,15 @@ export const filawGetProvision = tool('filaw_get_provision', {
   ],
   async handler(input, ctx) {
     const { selected, continuation } = readBatch(input.provisions, 10);
+    const result = await getProvision({ ...input, provisions: selected }, ctx.signal);
+    const notices = [
+      ...(('notices' in result && result.notices) || []),
+      ...(continuation.notices ?? []),
+    ];
     return {
-      ...(await getProvision({ ...input, provisions: selected }, ctx.signal)),
+      ...result,
       ...continuation,
+      ...(notices.length > 0 && { notices }),
     };
   },
   format: statuteJson,
