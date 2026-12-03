@@ -28,6 +28,8 @@ type Resolution =
   | { status: 'ambiguous'; candidates: Candidate[]; guidance: string }
   | { status: 'not_found'; found: false; guidance: string };
 
+const maxTitleCandidates = 30;
+
 /** Resolve a statute number, exact title, or server-maintained alias. */
 export async function resolveStatute(
   statute: string,
@@ -42,26 +44,30 @@ export async function resolveStatute(
   const normalized = selector.toLowerCase();
   const id = parseNumberYear(knownStatuteNumber(selector) ?? selector);
   const matches = new Map<string, Found>();
-  let exact: Found | undefined;
   if (id) {
-    const path = `/akn/fi/act/${slug}/${id.year}/${id.number}/${langAndVersion}`;
+    const { year, number } = id;
+    const path = `/akn/fi/act/${slug}/${year}/${number}/${langAndVersion}`;
     const doc = await getDocument(path, signal);
-    if (doc)
-      exact = {
-        status: 'found',
-        uri: expressionUri(doc),
-        number: `${id.number}/${id.year}`,
-        doc,
-      };
-    if (id.number.includes('-')) return exact ?? miss(language);
-    if (exact) matches.set(exact.number, exact);
+    const canonical = `${number}/${year}`;
+    const exact = doc && {
+      status: 'found' as const,
+      uri: expressionUri(doc),
+      number: canonical,
+      doc,
+    };
+    if (number.includes('-')) return exact ?? miss(language);
+    if (exact) matches.set(canonical, exact);
   }
 
   const limit = 10;
+  const titlePages: { akn_uri: string }[][] = [];
+  let titleRows = 0;
   let lastSeen: string | undefined;
   // The indexed number filter resolves exact matches quickly. A failed bare number
   // requires a year page scan because the legacy letter/number suffix is part of the number.
-  const byYear = id && !exact;
+  const filters = id
+    ? { startYear: id.year, endYear: id.year, ...(matches.size && { documentNumber: id.number }) }
+    : { titleContains: selector };
   for (;;) {
     const rows = await listDocuments(
       slug,
@@ -70,42 +76,55 @@ export async function resolveStatute(
         lastSeen,
         langAndVersion,
         sortBy: 'number',
-        ...(id
-          ? { startYear: id.year, endYear: id.year, ...(!byYear && { documentNumber: id.number }) }
-          : { titleContains: selector }),
+        ...filters,
       },
       signal,
     );
-    const candidates = rows.flatMap(({ akn_uri }) => {
-      const path = documentPath(akn_uri);
-      const [, , , family, type, year, number, expression] = path?.split('/') ?? [];
-      if (
-        family !== 'act' ||
-        type !== slug ||
-        !year ||
-        !number ||
-        !expression?.startsWith(`${language}@`)
-      ) {
-        return [];
-      }
-      if (id && (year !== id.year || number.split('-')[0] !== id.number)) return [];
-      const canonical = `${number}/${year}`;
-      return matches.has(canonical) ? [] : [{ uri: akn_uri, number: canonical }];
-    });
-    const resolved = await Promise.all(
-      candidates.map(async ({ uri, number }): Promise<Found | undefined> => {
-        const doc = await getDocument(uri, signal);
-        if (!doc || (!id && documentTitle(doc)?.toLowerCase() !== normalized)) return;
-        return { status: 'found', number, uri: expressionUri(doc), doc };
-      }),
-    );
-    for (const match of resolved) if (match) matches.set(match.number, match);
+    // Establish that the title set is complete before spending paced requests on expressions.
+    if (id) {
+      await collectMatches(rows);
+    } else {
+      titleRows += rows.length;
+      if (titleRows > maxTitleCandidates)
+        return {
+          status: 'not_found',
+          found: false,
+          guidance: `This title is too broad for exact lookup (more than ${maxTitleCandidates} candidates). Use a statute number or narrow the search with filaw_search_statutes.`,
+        };
+      titlePages.push(rows);
+    }
     const boundary = rows.at(-1)?.akn_uri;
     if (rows.length < limit) break;
     if (!boundary || boundary === lastSeen) {
       throw sourceShapeError('Finlex did not advance the statute lookup cursor.');
     }
     lastSeen = boundary;
+  }
+  for (const page of titlePages) await collectMatches(page);
+
+  async function collectMatches(page: { akn_uri: string }[]) {
+    const resolved = await Promise.all(
+      page.map(async ({ akn_uri }): Promise<Found | undefined> => {
+        const path = documentPath(akn_uri);
+        const [, , , family, type, year, number, expression] = path?.split('/') ?? [];
+        if (
+          family !== 'act' ||
+          type !== slug ||
+          !year ||
+          !number ||
+          !expression?.startsWith(`${language}@`)
+        ) {
+          return;
+        }
+        if (id && (year !== id.year || number.split('-')[0] !== id.number)) return;
+        const canonical = `${number}/${year}`;
+        if (matches.has(canonical)) return;
+        const doc = await getDocument(akn_uri, signal);
+        if (!doc || (!id && documentTitle(doc)?.toLowerCase() !== normalized)) return;
+        return { status: 'found', number: canonical, uri: expressionUri(doc), doc };
+      }),
+    );
+    for (const match of resolved) if (match) matches.set(match.number, match);
   }
 
   const found = [...matches.values()];

@@ -4,6 +4,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import { normalizeIdentifier } from './citation-grammar.js';
 import { getDocument, listDocuments } from './client.js';
@@ -326,7 +327,13 @@ export async function statuteReferences(
 ) {
   const uri = expressionUri(doc);
   const meta = first(doc, 'meta');
-  const issued = first(meta, 'issuedUnderThisAct');
+  const issuedUnder = desc(first(meta, 'issuedUnderThisAct'), 'ref').flatMap((ref) => {
+    const uri = attr(ref, 'href');
+    return uri?.startsWith('/akn/fi/act/statute-consolidated/') &&
+      documentPath(`${uri}/${language}@latest`)
+      ? [{ number: plain(ref), uri }]
+      : [];
+  });
   const corrigenda = desc(meta, 'corrigendum').flatMap((node) => {
     const expression = attr(node, 'href');
     const path = attr(first(node, 'ref'), 'href');
@@ -343,20 +350,7 @@ export async function statuteReferences(
   const preliminary = (source: Element) =>
     desc(source, 'hcontainer').find((node) => attr(node, 'name') === 'preliminaryWork');
   const preliminaryBlock = preliminary(doc);
-  const [issuedUnder, translationUris, original] = await Promise.all([
-    Promise.all(
-      desc(issued, 'ref').flatMap((ref) => {
-        const reference = attr(ref, 'href');
-        if (!reference?.match(/^\/akn\/fi\/act\/statute-consolidated\/\d{4}\/[\w-]+$/)) return [];
-        return [
-          getDocument(`${reference}/${language}@latest`, signal).then((linked) => ({
-            number: plain(ref),
-            uri: linked ? expressionUri(linked) : reference,
-            title: linked && documentTitle(linked),
-          })),
-        ];
-      }),
-    ),
+  const [translationUris, original] = await Promise.all([
     statuteCatalog(work, signal, true),
     !preliminaryBlock && work.includes('/statute-consolidated/')
       ? getDocument(originalReference(work, language, '').uri, signal)
@@ -401,4 +395,53 @@ export async function statuteReferences(
         availability === 'unknown' ? 'Finlex PDF availability could not be confirmed.' : undefined,
     },
   };
+}
+
+const decreeTitleBudgetMs = 8_000;
+
+/** Enrich an outline's decree list within one budget, including wait and retry time. */
+export async function decreeTitles(
+  references: { number: string; uri: string }[],
+  language: Language,
+  signal: AbortSignal,
+) {
+  const rows: { number: string; uri: string; title?: string | undefined }[] = [];
+  const budget = new AbortController();
+  const lookupSignal = AbortSignal.any([signal, budget.signal]);
+  const timer = setTimeout(() => budget.abort(), decreeTitleBudgetMs);
+  let unavailable = 0;
+  try {
+    for (const row of references) {
+      signal.throwIfAborted();
+      if (budget.signal.aborted) break;
+      let linked: Element | undefined;
+      try {
+        linked = await getDocument(`${row.uri}/${language}@latest`, lookupSignal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (
+          !budget.signal.aborted &&
+          (!(error instanceof McpError) ||
+            (!error.data?.status &&
+              error.code !== JsonRpcErrorCode.SerializationError &&
+              error.code !== JsonRpcErrorCode.ServiceUnavailable &&
+              error.code !== JsonRpcErrorCode.RateLimited &&
+              error.code !== JsonRpcErrorCode.Timeout))
+        )
+          throw error;
+      }
+      const title = linked && documentTitle(linked);
+      if (!title) unavailable++;
+      rows.push(linked ? { ...row, uri: expressionUri(linked), title } : row);
+    }
+    signal.throwIfAborted();
+  } finally {
+    clearTimeout(timer);
+  }
+  const skipped = references.length - rows.length;
+  const notices = [
+    ...(unavailable ? [`Decree titles unavailable after lookup (${unavailable}).`] : []),
+    ...(skipped ? [`The lookup budget prevented ${skipped} decree title lookups.`] : []),
+  ];
+  return { rows: [...rows, ...references.slice(rows.length)], notices };
 }

@@ -30,6 +30,11 @@ export type StatuteCollection = keyof typeof statuteSlugs;
 
 export const decisionCourts = ['KKO', 'KHO', 'TT', 'MAO'] as const;
 export type DecisionCourt = (typeof decisionCourts)[number];
+/** Swedish citation prefixes for courts whose collection keys remain Finnish. */
+export const swedishDecisionPrefixes: ReadonlyMap<string, DecisionCourt> = new Map([
+  ['HD', 'KKO'],
+  ['HFD', 'KHO'],
+]);
 export const decisionTypes = [
   'precedent',
   'other_decision',
@@ -90,7 +95,17 @@ export const statuteAliases = [
   { abbreviation: 'TSL', aliases: ['työsopimuslain'], number: '55/2001' },
   { abbreviation: 'RL', aliases: ['rikoslain'], number: '39-001/1889' },
   { abbreviation: 'OK', aliases: ['oikeudenkäymiskaaren'], number: '4-000/1734' },
-  { abbreviation: 'PL', aliases: ['perustuslain', 'suomen perustuslain'], number: '731/1999' },
+  {
+    abbreviation: 'PL',
+    aliases: [
+      'perustuslain',
+      'suomen perustuslain',
+      'perustuslaki',
+      'suomen perustuslaki',
+      'finlands grundlag',
+    ],
+    number: '731/1999',
+  },
   { abbreviation: 'HL', aliases: ['hallintolain'], number: '434/2003' },
   { abbreviation: 'OYL', aliases: ['osakeyhtiölain'], number: '624/2006' },
 ] as const;

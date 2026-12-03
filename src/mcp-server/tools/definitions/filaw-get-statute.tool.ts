@@ -81,7 +81,7 @@ export const filawGetStatute = tool('filaw_get_statute', {
           .describe('Decree referenced by the statute.'),
       )
       .optional()
-      .describe('Decrees issued under the statute.'),
+      .describe('Decrees issued under the statute, with titles when resolved for an outline.'),
     corrigenda: z
       .array(
         z

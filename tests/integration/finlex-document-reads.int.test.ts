@@ -26,6 +26,126 @@ beforeEach(() => {
 afterEach(() => http.restore());
 
 describe('Decision reads', () => {
+  it('keeps future-year headnote links without a dated selector', async () => {
+    const uri = `${courtRoot}/1996/15/fin@`;
+    const future = '/akn/fi/act/statute-consolidated/2001/55';
+    http.route({
+      match: base + uri,
+      respond: new Response(
+        expression(
+          uri,
+          `<judgmentBody><introduction><p><ref href="${future}/fin@latest">TSL 41 a § 1 mom 1 kohta</ref></p><p>TSL 7 luku 3 §</p><p><ref href="/akn/fi/act/statute-consolidated/1996/88">5 luku 1 ja 2 §</ref></p><p>RL 21 luku 1 §</p></introduction></judgmentBody>`,
+          { work: '<FRBRdate name="dateIssued" date="1996-02-07"/>' },
+        ),
+      ),
+    });
+    const run = await runToolContract(getDecisionTool, { decisions: ['KKO:1996:15'] });
+    expectTextParity(run);
+    const [result] = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(result?.status === 'found' && result.cited_provisions).toEqual([
+      { text: 'TSL 41 a § 1 mom 1 kohta', url: `${base}${future}/fin@latest` },
+      { text: 'TSL 7 luku 3 §', url: `${base}${future}/fin@latest` },
+      {
+        text: '5 luku 1 ja 2 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1996/88`,
+        provision_input: {
+          statute: '88/1996',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '1996-02-07',
+          provisions: [
+            { chapter: '5', section: '1' },
+            { chapter: '5', section: '2' },
+          ],
+        },
+      },
+      {
+        text: 'RL 21 luku 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1889/39-001/fin@latest`,
+        provision_input: {
+          statute: '39-001/1889',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '1996-02-07',
+          provisions: [{ chapter: '21', section: '1' }],
+        },
+      },
+    ]);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('recognizes unlinked Constitution titles locally in the expression language', async () => {
+    const uri = `${courtRoot}/2024/13/swe@`;
+    const names = ['Perustuslaki', 'Suomen perustuslaki', 'Finlands grundlag'];
+    const texts = names.map((name) => `${name} 6 §`);
+    http.route({
+      match: base + uri,
+      respond: new Response(
+        expression(
+          uri,
+          `<judgmentBody><introduction>${texts.map((text) => `<p>${text}</p>`).join('')}</introduction></judgmentBody>`,
+          { work: '<FRBRdate name="dateIssued" date="2024-02-13"/>' },
+        ),
+      ),
+    });
+    const run = await runToolContract(getDecisionTool, {
+      decisions: ['KKO:2024:13'],
+      language: 'swe',
+    });
+    expectTextParity(run);
+    const [result] = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(result?.status === 'found' && result.cited_provisions).toEqual(
+      texts.map((text) => ({
+        text,
+        url: `${base}/akn/fi/act/statute-consolidated/1999/731/swe@latest`,
+        provision_input: {
+          statute: '731/1999',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-02-13',
+          provisions: [{ section: '6' }],
+        },
+      })),
+    );
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('round-trips decision numbers emitted by Swedish reads', async () => {
+    const records = [
+      ['KKO:2024:12', 'HD:2024:12', `${courtRoot}/2024/12/swe@`],
+      [
+        'KHO:2024:100',
+        'HFD:2024:100',
+        '/akn/fi/doc/supreme-administrative-court-precedent/2024/100/swe@',
+      ],
+    ] as const;
+    for (const [, number, uri] of records) {
+      http.route({
+        match: base + uri,
+        respond: () =>
+          new Response(expression(uri, `<header><docNumber>${number}</docNumber></header>`)),
+      });
+    }
+    const read = async (decisions: string[]) => {
+      const run = await runToolContract(getDecisionTool, { decisions, language: 'swe' });
+      expectTextParity(run);
+      return getDecisionTool.output.parse(run.structuredContent).decisions;
+    };
+    const originals = await read(records.map(([citation]) => citation));
+    const emitted = originals.map((row) => {
+      if (row.status !== 'found') throw new Error('Expected a Swedish expression');
+      return row.number;
+    });
+    expect(emitted).toEqual(records.map(([, number]) => number));
+    expect(await read(emitted)).toMatchObject(
+      records.map(([, number, uri]) => ({
+        status: 'found',
+        number,
+        uri,
+      })),
+    );
+  });
+
   it('adds a dated selector for a complete headnote list without statute requests', async () => {
     const uri = '/akn/fi/doc/supreme-administrative-court-precedent/2025/2/fin@';
     const text = 'Suomen perustuslaki 3 §, 20 §, 21 § 1 momentti, 22 § ja 46 § 1 momentti';
@@ -46,6 +166,7 @@ describe('Decision reads', () => {
     expect(result?.status === 'found' && result.cited_provisions).toEqual([
       {
         text,
+        url: `${base}/akn/fi/act/statute-consolidated/1999/731/fin@latest`,
         provision_input: {
           statute: '731/1999',
           collection: 'consolidated',
@@ -447,6 +568,26 @@ describe('Decision reads', () => {
 });
 
 describe('Government proposal reads', () => {
+  it('reads an RP selector with or without the parliamentary suffix', async () => {
+    const uri = `${proposalRoot}/2025/158/swe@`;
+    http.route({
+      match: base + uri,
+      respond: () =>
+        new Response(
+          expression(
+            uri,
+            '<mainBody><section eId="s1"><heading>Bakgrund</heading><p>Motivering.</p></section></mainBody>',
+          ),
+        ),
+    });
+    for (const proposal of ['RP 158/2025', 'rp 158/2025 RD']) {
+      const run = await runToolContract(getGovernmentProposalTool, { proposal, language: 'swe' });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        result: { status: 'outline', number: 'HE 158/2025', uri },
+      });
+    }
+  });
   it('publishes an ordered nested outline and accepts both selector and unique heading', async () => {
     const uri = `${proposalRoot}/2010/35/swe@`;
     const law = '/akn/fi/act/statute-consolidated/2001/55/swe@';
@@ -599,7 +740,7 @@ describe('Government proposal reads', () => {
     const invalid = await runToolContract(getGovernmentProposalTool, {
       proposal: 'HE ilman numeroa',
     });
-    const hint = 'Supply the proposal number in HE 157/2000 form.';
+    const hint = 'Supply a number and year, such as HE 157/2000 or RP 157/2000 rd.';
     expect(invalid).toMatchObject({
       isError: true,
       structuredContent: { error: { data: { reason: 'invalid_proposal', recovery: { hint } } } },

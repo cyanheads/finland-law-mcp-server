@@ -56,7 +56,7 @@ export const filawGetProvision = tool('filaw_get_provision', {
                 'ambiguous',
               ])
               .describe(
-                'Provision status. Unresolved means source evidence does not establish the requested date’s wording.',
+                'Provision status. On a dated read, not_yet_in_force means the adopted wording takes effect after the requested date. Predecessor records whether earlier effective wording is established, absent, or unresolved. When established, in_force_wording holds that earlier wording. Unresolved means source evidence does not establish the requested date’s wording.',
               ),
             requested: provisionSelector.describe('Address supplied for this result.'),
             reason: z

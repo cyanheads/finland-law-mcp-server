@@ -10,6 +10,7 @@ import {
   decisionType,
   provisionGrammar,
   type StatuteCollection,
+  swedishDecisionPrefixes,
 } from './vocabulary.js';
 
 /** A section selector and optional structural scope. */
@@ -23,9 +24,10 @@ export type Address = {
 const numberYear = /^(\d+(?:-\d+)?)\/(?!0000)(\d{4})$/;
 const ecliPattern = /^ECLI:FI:(KKO|KHO):(?!0000)(\d{4}):(\d+)$/;
 const courtPrefix = new RegExp(
-  String.raw`^(${decisionCourts.join('|')})(?:\s*:\s*|\s+|$)(.*)$`,
+  String.raw`^(${[...decisionCourts, ...swedishDecisionPrefixes.keys()].join('|')})(?:\s*:\s*|\s+|$)(.*)$`,
   'i',
 );
+const proposalPrefix = /^(?:HE|RP)(?=\s|$)/iu;
 const yearFirst =
   /^(?!0000)(\d{4})(?:\s*[:-]\s*|\s+)(?:(?:([A-Z](?:\s*-\s*I{1,3})?|I{1,3})(?:\s*-\s*|\s+)))?(\d+)$/u;
 const archiveIdentifier = /^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/(\d+)$/u;
@@ -39,8 +41,10 @@ export function normalizeIdentifier(input: string): string {
 const markers = (values: readonly string[]) =>
   values.map((value) => value.replace('.', String.raw`\.?`)).join('|');
 const addressSuffix = String.raw`(?:\s+(?<subsection>[1-9]\d*)\s*(?:${markers(provisionGrammar.subsection)}))?(?:\s+(?<item>[1-9]\d*)\s*(?:${markers(provisionGrammar.item)}))?`;
+const chapterMarker = String.raw`(?<chapter>${provisionIdentifier})\s+(?:${markers(provisionGrammar.chapter)})(?:\s+|$)`;
+const chapterPrefix = new RegExp(`^${chapterMarker}`, 'iu');
 const writtenAddress = new RegExp(
-  String.raw`^(?:(?<chapter>${provisionIdentifier})\s+(?:${markers(provisionGrammar.chapter)})\s+)?(?<section>${provisionIdentifier})\s*§${addressSuffix}$`,
+  String.raw`^(?:${chapterMarker})?(?<section>${provisionIdentifier})\s*§${addressSuffix}$`,
   'iu',
 );
 const compactAddress = new RegExp(
@@ -57,9 +61,19 @@ export function parseNumberYear(input: string): { year: string; number: string }
   return { year: match[2], number: match[1] };
 }
 
-/** Parse an HE selector with an optional HE prefix. */
+/** Detect a proposal citation before falling through to statute lookup. */
+export function isProposalCitation(input: string): boolean {
+  return proposalPrefix.test(input);
+}
+
+/** Parse bare number/year, HE, or RP with its optional parliamentary suffix. */
 export function parseProposalCitation(input: string): { year: string; number: string } | undefined {
-  const id = parseNumberYear(input.trim().replace(/^HE\s+/i, ''));
+  const text = input.trim();
+  const prefix = proposalPrefix.exec(text)?.[0];
+  const identifier = text.slice(prefix?.length ?? 0);
+  const id = parseNumberYear(
+    prefix?.toUpperCase() === 'RP' ? identifier.replace(/\s+rd$/iu, '') : identifier,
+  );
   if (!id || id.number.includes('-')) return;
   return id;
 }
@@ -86,8 +100,9 @@ export function parseDecisionCitation(input: string):
     return { court, type: 'precedent', year: ecli[2], number: ecli[3], ecli: citation };
   }
   const prefix = courtPrefix.exec(citation);
-  const court = decisionCourts.find((value) => value === prefix?.[1]);
-  const identifier = prefix?.[2];
+  const [, code, identifier] = prefix ?? [];
+  const court =
+    code && (swedishDecisionPrefixes.get(code) ?? decisionCourts.find((value) => value === code));
   if (!court || !identifier) return;
   if (court === 'KHO') {
     const archive = archiveIdentifier.exec(identifier);
@@ -140,18 +155,29 @@ export function parseAddress(input: string): Address | undefined {
 /** Parse a complete ordered list of written or compact addresses without accepting fragments. */
 export function parseProvisionList(input: string): Address[] | undefined {
   const entries = input.split(listSeparator);
-  const provisions = [];
+  const provisions: Address[] = [];
+  let chapter: string | undefined;
   let shorthand = false;
   for (const entry of entries) {
-    const address = parseAddress(entry);
+    const text = entry.trim();
+    const prefix = chapterPrefix.exec(text);
+    if (prefix?.groups?.chapter) {
+      if (shorthand) return undefined;
+      chapter = normalizeIdentifier(prefix.groups.chapter);
+    }
+    const address = parseAddress(text.slice(prefix?.[0].length ?? 0));
     if (!address) return undefined;
-    if (/[§:]/u.test(entry)) {
+    if (/[§:]/u.test(text)) {
       if (shorthand && (address.chapter || address.subsection || address.item)) return undefined;
       shorthand = false;
     } else {
       shorthand = true;
     }
-    provisions.push(address);
+    if (address.chapter) {
+      if (prefix) return undefined;
+      chapter = undefined;
+    }
+    provisions.push(chapter ? { ...address, chapter } : address);
   }
   return shorthand ? undefined : provisions;
 }
@@ -166,7 +192,7 @@ export function parseStatuteCitation(input: string):
   | undefined {
   const collection = /^SK\s+/i.test(input) ? 'as_enacted' : 'consolidated';
   const body = input.replace(/^(?:SK|L)\s+/i, '').trim();
-  if (!body || parseAddress(body)) return;
+  if (!body || chapterPrefix.test(body) || parseAddress(body)) return;
   if (!/[§:]/u.test(body)) {
     if (!body.includes('/') || parseNumberYear(body)) return { statute: body, collection };
     return;
@@ -182,6 +208,7 @@ export function parseStatuteCitation(input: string):
     const suffix = body.slice(end).trim();
     const provisions = parseProvisionList(suffix);
     if (provisions) return { statute, collection, provisions };
+    if (chapterPrefix.test(suffix)) return;
     const [first] = suffix.split(listSeparator, 1);
     if (first && parseAddress(first)) return;
   }

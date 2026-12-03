@@ -16,6 +16,7 @@ import {
   statuteCategories,
   statuteSlugs,
   statuteTypes,
+  swedishDecisionPrefixes,
   translationSlug,
 } from '../../../services/finlex/vocabulary.js';
 
@@ -77,7 +78,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         z
           .object({
             abbreviation: z.string().describe('Act abbreviation.'),
-            aliases: z.array(z.string()).describe('Accepted inflected forms.'),
+            aliases: z.array(z.string()).describe('Accepted titles and inflected forms.'),
             number: z.string().describe('Canonical statute number.'),
           })
           .describe('One recognized act abbreviation.'),
@@ -146,10 +147,20 @@ export const listReferenceTool = tool('filaw_list_reference', {
           rule: 'HE followed by number/year.',
         },
         {
+          kind: 'Swedish government proposal',
+          example: 'RP 158/2025 rd',
+          rule: 'RP followed by number/year and optional rd.',
+        },
+        {
           kind: 'precedent',
           example: 'KKO:2024:12',
           rule: 'Court, year, and number separated by colons or spaces.',
         },
+        ...Array.from(swedishDecisionPrefixes, ([prefix, court]) => ({
+          kind: 'Swedish precedent',
+          example: `${prefix}:2024:${court === 'KKO' ? 12 : 100}`,
+          rule: `${prefix} selects the same court as ${court}.`,
+        })),
         {
           kind: 'legacy precedent',
           example: 'KKO:1975:I-1',

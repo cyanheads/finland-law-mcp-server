@@ -65,6 +65,163 @@ describe('Finlex reference and citation contracts', () => {
     });
     expect(parseStatuteCitation('PL 3 §, RL 4 §')).toBeUndefined();
     expect(parseStatuteCitation('PL 3 § ja 20 §,')).toBeUndefined();
+    expect(parseStatuteCitation('Laki 2024 luvista 3 §')).toMatchObject({
+      statute: 'Laki 2024 luvista',
+      provisions: [{ section: '3' }],
+    });
+  });
+
+  it('applies written chapters across complete provision lists', async () => {
+    const uri = `${statuteRoot}/1889/39-001/swe@20240100`;
+    const latest = `${base}${statuteRoot}/1889/39-001/swe@latest`;
+    const http = stubFinlex([
+      { match: latest, respond: expression(uri, 'Strafflag') },
+      { match: /titleContains=/, respond: Response.json([]) },
+    ]);
+    try {
+      const citations = [
+        'RL 21 luku 1 §, 2 §',
+        'RL 21 luvun 1 ja 2 §',
+        'RL 21 kap. 1 och 2 §',
+        'RL 21 kap. 1 § 2 mom. 1 punkten, 2 §, 22 kap. 3 och 4 §',
+        'RL 21 luku 1 §, PL 2 §',
+        'RL 21 luku 1 ja 22 luku 2 §',
+        'RL 21 luku 1 §, 2',
+      ];
+      const run = await runToolContract(lookupCitationTool, { citations, language: 'swe' });
+      expectTextParity(run);
+      const { results } = lookupCitationTool.output.parse(run.structuredContent);
+      for (const result of results.slice(0, 3)) {
+        expect(result).toMatchObject({
+          status: 'found',
+          provision_input: {
+            statute: '39-001/1889',
+            language: 'swe',
+            provisions: [
+              { chapter: '21', section: '1' },
+              { chapter: '21', section: '2' },
+            ],
+          },
+        });
+      }
+      expect(results[3]).toMatchObject({
+        status: 'found',
+        provision_input: {
+          provisions: [
+            { chapter: '21', section: '1', subsection: 2, item: 1 },
+            { chapter: '21', section: '2' },
+            { chapter: '22', section: '3' },
+            { chapter: '22', section: '4' },
+          ],
+        },
+      });
+      expect(results.slice(4)).toEqual(
+        citations.slice(4).map((citation) => ({
+          citation,
+          status: 'not_found',
+          found: false,
+          stage: 'parse',
+          guidance: 'Use filaw_search_statutes with Finnish or Swedish title words.',
+        })),
+      );
+      expect(http.calls.every(({ request }) => request.url === latest)).toBe(true);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('resolves Constitution titles from the same alias table', async () => {
+    const uri = `${statuteRoot}/1999/731/swe@20180817`;
+    const http = stubFinlex([
+      {
+        match: `${base}${statuteRoot}/1999/731/swe@latest`,
+        respond: expression(uri, 'Finlands grundlag'),
+      },
+      { match: /documentNumber=731/, respond: Response.json([{ akn_uri: uri }]) },
+      { match: /titleContains=/, respond: Response.json([]) },
+    ]);
+    try {
+      const names = [
+        'Perustuslaki',
+        'Suomen perustuslaki',
+        'Finlands grundlag',
+        'PL',
+        'perustuslain',
+        'suomen perustuslain',
+      ];
+      const citations = names.map((name) => `${name} 6 §`);
+      const run = await runToolContract(lookupCitationTool, { citations, language: 'swe' });
+      expectTextParity(run);
+      expect(lookupCitationTool.output.parse(run.structuredContent).results).toEqual(
+        citations.map((citation) => ({
+          citation,
+          status: 'found',
+          type: 'statute',
+          number: '731/1999',
+          title: 'Finlands grundlag',
+          uri,
+          provision_input: {
+            statute: '731/1999',
+            collection: 'consolidated',
+            language: 'swe',
+            provisions: [{ section: '6' }],
+          },
+        })),
+      );
+      expect(http.calls.some(({ request }) => request.url.includes('titleContains='))).toBe(false);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('routes Swedish citation aliases and malformed selectors to their domains', async () => {
+    const expressions = [
+      '/akn/fi/doc/supreme-court-precedent/2024/12/swe@',
+      '/akn/fi/doc/supreme-administrative-court-precedent/2024/101/swe@',
+      '/akn/fi/doc/government-proposal/2025/158/swe@',
+    ];
+    const http = stubFinlex(
+      expressions.map((uri) => ({ match: base + uri, respond: expression(uri) })),
+    );
+    try {
+      const run = await runToolContract(lookupCitationTool, {
+        citations: [
+          'HD:2024:12',
+          'HFD:2024:101',
+          'RP 158/2025 rd',
+          'HD:garbage',
+          'RP 157/0000',
+          'HE 157/2000 rd',
+        ],
+        language: 'swe',
+      });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        results: [
+          { status: 'found', number: 'KKO:2024:12', uri: expressions[0] },
+          { status: 'found', number: 'KHO:2024:101', uri: expressions[1] },
+          { status: 'found', number: 'HE 158/2025', uri: expressions[2] },
+          {
+            status: 'not_found',
+            stage: 'parse',
+            guidance: expect.stringContaining('filaw_search_decisions'),
+          },
+          {
+            status: 'not_found',
+            stage: 'parse',
+            guidance: expect.stringContaining('filaw_search_government_proposals'),
+          },
+          {
+            status: 'not_found',
+            stage: 'parse',
+            guidance: expect.stringContaining('filaw_search_government_proposals'),
+          },
+        ],
+      });
+      expect(http.calls).toHaveLength(3);
+    } finally {
+      http.restore();
+    }
   });
 
   it('uses a dated repeal reference to distinguish exact-title candidates', async () => {
@@ -260,6 +417,9 @@ describe('Finlex reference and citation contracts', () => {
       expect(run.isError).toBeFalsy();
       const data = listReferenceTool.output.parse(run.structuredContent);
       expect(data.languages).toEqual(['fin', 'swe']);
+      expect(data.numbering.map(({ example }) => example)).toEqual(
+        expect.arrayContaining(['HD:2024:12', 'HFD:2024:100', 'RP 158/2025 rd']),
+      );
       expect(data.collections).toContainEqual({
         selector: 'summary_archive',
         family: 'doc',

@@ -43,7 +43,7 @@ function change(number: number, start?: string, end?: string, year = 2024) {
   </finlex:statuteReference>`;
 }
 
-function snapshot(uri: string, amended = false) {
+function snapshot(uri: string, amended = false, extraMeta = '') {
   const amendment = amended
     ? `<finlex:amendedBy>
         ${change(2, '2025-01-01', '2025-06-14')}
@@ -93,10 +93,205 @@ function snapshot(uri: string, amended = false) {
         <finlex:isInForce value="true"/>
         <finlex:inForce><finlex:dateEntryIntoForce date="2001-03-01"/></finlex:inForce>
         ${amendment}
+        ${extraMeta}
       </proprietary>`,
     }),
   );
 }
+
+const decreeWork = '/akn/fi/act/statute-consolidated/2024';
+
+function decreeReferences(count: number) {
+  return `<finlex:issuedUnderThisAct>${Array.from(
+    { length: count },
+    (_, index) => `<finlex:ref href="${decreeWork}/${index + 1}">${index + 1}/2024</finlex:ref>`,
+  ).join('')}</finlex:issuedUnderThisAct>`;
+}
+
+function useDecreeFixture(
+  count: number,
+  statuteNumber = 98,
+  reply?: (request: Request) => Response | Promise<Response>,
+) {
+  const selected = latest.replace('/99/', `/${statuteNumber}/`);
+  const selectedOriginal = original.replace('/99/', `/${statuteNumber}/`);
+  const selectedPrevious = previous.replace('/99/', `/${statuteNumber}/`);
+  return stubFinlex([
+    {
+      match: base + selected.replace('20240010', 'latest'),
+      respond: () => snapshot(selected, false, decreeReferences(count)),
+    },
+    { match: base + selectedPrevious, respond: () => snapshot(selectedPrevious) },
+    { match: base + selectedOriginal, respond: () => snapshot(selectedOriginal) },
+    { match: /\/swe@/, respond: new Response(null, { status: 404 }) },
+    {
+      match: /\/statute-consolidated\/list\?/,
+      respond: (request) =>
+        Response.json(
+          new URL(request.url).searchParams.has('lastSeen')
+            ? []
+            : [{ akn_uri: selected }, { akn_uri: selectedPrevious }],
+        ),
+    },
+    {
+      match: /\/statute-foreign-language-translation\/list\?/,
+      respond: () => Response.json([]),
+    },
+    {
+      match: /\/2024\/\d+\/fin@latest$/,
+      respond:
+        reply ??
+        ((request) =>
+          snapshot(
+            new URL(request.url).pathname
+              .replace('/finlex/avoindata/v1', '')
+              .replace('latest', '20240001'),
+          )),
+    },
+  ]);
+}
+
+describe('decree references', () => {
+  let http: ReturnType<typeof stubFinlex>;
+  beforeAll(() => {
+    vi.setSystemTime(new Date('2025-06-14T20:00:00Z'));
+  });
+  beforeEach(() => vi.setSystemTime(Date.now() + 600_001));
+  afterEach(() => http.restore());
+
+  it('retains the decree identity and title on the outline', async () => {
+    http = useDecreeFixture(1);
+    const run = await runToolContract(filawGetStatute, {
+      statute: '98/2001',
+      version: '20240010',
+    });
+    expectTextParity(run);
+    expect(run.structuredContent).toMatchObject({
+      issued_under_this_act: [
+        { number: '1/2024', uri: `${decreeWork}/1/fin@20240001`, title: 'Testilaki' },
+      ],
+    });
+  });
+
+  it.each([undefined, '7 luku', 'entry_into_force'])(
+    'keeps ordered references without flooding the pacer for part %s',
+    async (part) => {
+      const number = part === undefined ? 95 : part === '7 luku' ? 96 : 97;
+      http = useDecreeFixture(163, number);
+      const run = await runToolContract(filawGetStatute, {
+        statute: `${number}/2001`,
+        version: '20240010',
+        ...(part && { part }),
+      });
+      expectTextParity(run);
+      const data = filawGetStatute.output.parse(run.structuredContent);
+      expect(data.status).toBe('found');
+      expect(data.issued_under_this_act?.map((row) => row.number)).toEqual(
+        Array.from({ length: 163 }, (_, index) => `${index + 1}/2024`),
+      );
+      if (part) {
+        expect(data.issued_under_this_act?.[0]).toEqual({
+          number: '1/2024',
+          uri: `${decreeWork}/1`,
+        });
+        expect(http.calls.some(({ request }) => request.url.includes(`${decreeWork}/`))).toBe(
+          false,
+        );
+      } else {
+        expect(data.notices?.join(' ')).toMatch(/budget prevented \d+ decree title lookups/);
+        expect(data.issued_under_this_act?.at(-1)).toEqual({
+          number: '163/2024',
+          uri: `${decreeWork}/163`,
+        });
+      }
+    },
+  );
+
+  it('counts an attempted missing or timed-out title separately from untouched references', async () => {
+    http = useDecreeFixture(3, 94, (request) => {
+      if (request.url.endsWith('/1/fin@latest')) return new Response(null, { status: 404 });
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+          once: true,
+        });
+      });
+    });
+    const run = await runToolContract(filawGetStatute, {
+      statute: '94/2001',
+      version: '20240010',
+    });
+    expectTextParity(run);
+    expect(run.structuredContent).toMatchObject({
+      notices: [
+        'Decree titles unavailable after lookup (2).',
+        'The lookup budget prevented 1 decree title lookups.',
+      ],
+      issued_under_this_act: [1, 2, 3].map((number) => ({
+        number: `${number}/2024`,
+        uri: `${decreeWork}/${number}`,
+      })),
+    });
+    const urls = http.calls.map(({ request }) => request.url);
+    expect(urls.indexOf(`${base}${latest.replace('/99/', '/94/')}/main.pdf`)).toBeLessThan(
+      urls.indexOf(`${base}${decreeWork}/1/fin@latest`),
+    );
+    expect(urls).toContain(`${base}${decreeWork}/2/fin@latest`);
+    expect(urls).not.toContain(`${base}${decreeWork}/3/fin@latest`);
+  });
+
+  it('propagates cancellation during optional title hydration', async () => {
+    const controller = new AbortController();
+    http = useDecreeFixture(3, 93, () => {
+      controller.abort();
+      return new Response(null, { status: 404 });
+    });
+    const run = await runToolContract(
+      filawGetStatute,
+      { statute: '93/2001', version: '20240010' },
+      { context: { signal: controller.signal } },
+    );
+    expect(run.isError).toBe(true);
+    expect(run.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+    expect(JSON.stringify(run.content)).toMatch(/cancelled|aborted/i);
+  });
+});
+
+it('keeps sections in their own division when chapter numbers restart', async () => {
+  const uri = '/akn/fi/act/statute/1992/999-001/fin@';
+  const parts = [
+    [2, 20],
+    [3, 54],
+  ].map(([part, section]) => {
+    const chapter = `part_${part}__chp_3`;
+    return `<part eId="part_${part}"><chapter eId="${chapter}"><num>3 luku</num><section eId="${chapter}__sec_${section}"><num>${section} §</num><content><p>Osa ${part}.</p></content></section></chapter></part>`;
+  });
+  const http = stubFinlex([
+    { match: base + uri, respond: new Response(expression(uri, `<body>${parts.join('')}</body>`)) },
+    { match: base + uri.replace('/fin@', '/swe@'), respond: new Response(null, { status: 404 }) },
+    { match: /\/statute-foreign-language-translation\/list\?/, respond: () => Response.json([]) },
+  ]);
+  try {
+    for (const part of [undefined, '3 luku']) {
+      const run = await runToolContract(filawGetStatute, {
+        statute: '999-001/1992',
+        collection: 'as_enacted',
+        part,
+      });
+      expectTextParity(run);
+      const { chapters } = filawGetStatute.output.parse(run.structuredContent);
+      expect(
+        chapters?.map(({ path, sections }) => [path, sections.map((row) => row.path)]),
+      ).toEqual([
+        ['part_2__chp_3', ['part_2__chp_3__sec_20']],
+        ['part_3__chp_3', ['part_3__chp_3__sec_54']],
+      ]);
+    }
+  } finally {
+    http.restore();
+  }
+});
 
 describe('Finlex statute contracts', () => {
   let http: ReturnType<typeof stubFinlex>;
@@ -187,6 +382,8 @@ describe('Finlex statute contracts', () => {
       /Ensimmäinen momentti\.[\s\S]*Aiempi kohta\.[\s\S]*Voimassa oleva kohta\./,
     );
     expect(whole?.in_force_wording).not.toContain('Tuleva kohta.');
+    expect(whole?.snapshot_wording).toContain('Tuleva kohta.');
+    expect(whole?.markdown).toBeUndefined();
     expect(subsection?.in_force_wording).toMatch(/Aiempi kohta\.[\s\S]*Voimassa oleva kohta\./);
     expect(subsection?.in_force_wording).not.toContain('Ensimmäinen momentti.');
     expect(point).toMatchObject({
@@ -241,9 +438,9 @@ describe('Finlex statute contracts', () => {
     } else {
       expect(temporaryResult?.in_force_wording).toContain('Väliaikainen säännös.');
     }
-    expect(repealResult?.markdown).toContain(
-      repeal === 'repealed' ? 'on kumottu' : 'Kumottava säännös.',
-    );
+    expect(
+      repeal === 'repealed' ? repealResult?.markdown : repealResult?.in_force_wording,
+    ).toContain(repeal === 'repealed' ? 'on kumottu' : 'Kumottava säännös.');
     expect(repealResult?.evidence?.[0]).toMatchObject({
       act: '10/2024',
       effective_from: '2026-01-01',
@@ -517,6 +714,10 @@ describe('Finlex statute contracts', () => {
       rows: [expect.objectContaining({ act: '1/2023', served_version: '20230001' })],
     });
     expect(filawListAmendments.output.parse(last.structuredContent).next_offset).toBeUndefined();
+    expect(last.structuredContent).not.toHaveProperty('unscoped_rows');
+    expect(filawListAmendments.output.parse(last.structuredContent).rows?.[0]).not.toHaveProperty(
+      'change',
+    );
   });
 
   it('applies inclusive date and status filters, reports limit clamp, and returns empty pages', async () => {

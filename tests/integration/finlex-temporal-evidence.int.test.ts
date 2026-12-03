@@ -121,6 +121,7 @@ it('combines an older parent with an independently effective nested child', asyn
   const results = filawGetProvision.output.parse(run.structuredContent).provisions;
   expect(results?.[0]).toMatchObject({
     status: 'not_yet_in_force',
+    predecessor: 'established',
     in_force_wording: expect.stringMatching(/Earlier heading\.[\s\S]*Effective item\./),
     evidence: expect.arrayContaining([
       expect.objectContaining({ path: item, expression_uri: uri(latest), label: latest }),
@@ -188,9 +189,91 @@ it.each([
   [200, '2–4 luvun määräykset', 'unresolved', 'fin'],
   [203, '2 luvun 1 § ja kilpailulain 3 luvun 2 §', 'unresolved', 'fin'],
   [205, '2 luvun 1 §', 'found', 'swe'],
+  [211, '1 luvun 2 §', 'found', 'fin'],
+  [212, '1 luku', 'unresolved', 'fin'],
+  [
+    216,
+    '1 luvun 2 §',
+    'unresolved',
+    'fin',
+    '<hcontainer name="statuteProvisionsWrapper"><chapter><num>1 luku</num><section><num>1 §</num></section></chapter></hcontainer>',
+  ],
+  [
+    217,
+    '1 luvun 2 §',
+    'unresolved',
+    'fin',
+    '<chapter><num>1 luku</num><section><num>1 §</num></section></chapter>',
+  ],
+  [218, '1 luvun 2 §', 'unresolved', 'fin', '', '2'],
+  [219, '1 luvun 2 §, sellaisena kuin se on sekä 1 §', 'unresolved', 'fin'],
+  [
+    215,
+    '1 luvun 2 §, sellaisena kuin se on laissa (<affectedDocument href="/akn/fi/act/statute/1967/621">621/67</affectedDocument>)',
+    'found',
+    'fin',
+  ],
 ] as const)(
   'checks the scope of an enacted competing amendment for %s',
-  async (number, repealed, status, language) => {
+  async (number, repealed, status, language, extraBody = '', printedSection: string = '1') => {
+    const amendment = `2022${String(number).padStart(4, '0')}`;
+    const act = `/akn/fi/act/statute/2022/${number}/fin@`;
+    const { statute } = scenario(
+      number,
+      {
+        [earliest]: wording('Earlier wording.').replace(
+          '<num>1 §</num>',
+          `<num>${printedSection} §</num>`,
+        ),
+        [latest]: wording('Effective wording.', { sectionLabel: latest }).replace(
+          '<num>1 §</num>',
+          `<num>${printedSection} §</num>`,
+        ),
+      },
+      { [earliest]: '2023-01-01', [amendment]: '2025-06-01', [latest]: '2025-01-01' },
+      [
+        {
+          match: base + act,
+          respond: new Response(
+            expression(
+              act,
+              `<preamble><formula name="enactingClause"><blockContainer><block name="repeals"><i>kumotaan</i> ${repealed}, sekä</block></blockContainer><blockContainer><block name="substitutions"><i>muutetaan</i> 3 luvun 1 § seuraavasti:</block></blockContainer></formula></preamble>
+        <body><hcontainer name="statuteProvisionsWrapper"><chapter><num>3 luku</num><section><num>1 §</num><content><p>Other wording.</p></content></section></chapter></hcontainer>${extraBody}</body>`,
+            ),
+          ),
+        },
+      ],
+      language,
+    );
+    const run = await runToolContract(filawGetProvision, {
+      statute,
+      language,
+      asof: '2025-07-01',
+      provisions: [`1:${printedSection}`, `1:${printedSection}`],
+    });
+    expectTextParity(run);
+    const expected =
+      status === 'found'
+        ? { status, in_force_wording: expect.stringContaining('Effective wording.') }
+        : {
+            status,
+            unresolved: [{ path: section, reason: 'conflicting_effect' }],
+            evidence: [
+              expect.objectContaining({ label: latest, effective_from: '2025-01-01' }),
+              expect.objectContaining({ label: amendment, effective_from: '2025-06-01' }),
+            ],
+          };
+    expect(run.structuredContent).toMatchObject({ provisions: [expected, expected] });
+    expect(http?.calls.filter(({ request }) => request.url === base + act)).toHaveLength(1);
+  },
+);
+
+it.each([
+  [213, '213', 'found'],
+  [214, '999', 'unresolved'],
+] as const)(
+  'checks the linked target and historic wording in an enacted clause for %s',
+  async (number, affected, status) => {
     const amendment = `2022${String(number).padStart(4, '0')}`;
     const act = `/akn/fi/act/statute/2022/${number}/fin@`;
     const { statute } = scenario(
@@ -206,29 +289,43 @@ it.each([
           respond: new Response(
             expression(
               act,
-              `<preamble><formula name="enactingClause"><blockContainer><block name="repeals"><i>kumotaan</i> ${repealed}, sekä</block></blockContainer><blockContainer><block name="substitutions"><i>muutetaan</i> 3 luvun 1 § seuraavasti:</block></blockContainer></formula></preamble>
-        <body><hcontainer name="statuteProvisionsWrapper"><chapter><num>3 luku</num><section><num>1 §</num><content><p>Other wording.</p></content></section></chapter></hcontainer></body>`,
+              `<preamble><formula name="enactingClause"><p>Eduskunnan päätöksen mukaisesti</p><blockContainer><block name="substitutions"><i>muutetaan</i> 19 päivänä joulukuuta 2001 annetun lain (<affectedDocument href="/akn/fi/act/statute/2001/${affected}">${affected}/2001</affectedDocument>) 48 luvun 1 §:n 3 momentti ja 6 §:n 1 momentin 1 kohta,</block><block name="substitutions-originals">sellaisina kuin ne ovat, 1 §:n 3 momentti laissa 1095/1996, seuraavasti:</block></blockContainer></formula></preamble><body><hcontainer name="statuteProvisionsWrapper"><chapter><num>48 luku</num><section><num>1 §</num><hcontainer name="omission"/><subsection><content><p>Third subsection.</p></content></subsection></section><section><num>6 §</num><subsection><paragraph><num>1)</num><content><p>First item.</p></content></paragraph></subsection></section></chapter></hcontainer></body>`,
             ),
           ),
         },
       ],
-      language,
     );
     const run = await runToolContract(filawGetProvision, {
       statute,
-      language,
       asof: '2025-07-01',
-      provisions: ['1:1', '1:1'],
+      provisions: ['1:1'],
     });
     expectTextParity(run);
-    const expected =
-      status === 'found'
-        ? { status, in_force_wording: expect.stringContaining('Effective wording.') }
-        : { status, unresolved: [{ path: section, reason: 'conflicting_effect' }] };
-    expect(run.structuredContent).toMatchObject({ provisions: [expected, expected] });
-    expect(http?.calls.filter(({ request }) => request.url === base + act)).toHaveLength(1);
+    expect(run.structuredContent).toMatchObject({ provisions: [{ status }] });
   },
 );
+
+it('emits identical dated wording only as in-force wording', async () => {
+  const { statute } = scenario(
+    210,
+    {
+      [earliest]: wording('Earlier wording.'),
+      [latest]: wording('Effective wording.', { sectionLabel: latest }),
+    },
+    { [earliest]: '2023-01-01', [latest]: '2025-01-01' },
+  );
+  for (const asof of ['2025-07-01', undefined]) {
+    const run = await runToolContract(filawGetProvision, { statute, asof, provisions: ['1:1'] });
+    expectTextParity(run);
+    const [row] = filawGetProvision.output.parse(run.structuredContent).provisions ?? [];
+    expect(row).toMatchObject({
+      status: 'found',
+      in_force_wording: expect.stringContaining('Effective wording.'),
+    });
+    expect(row?.markdown).toBeUndefined();
+    expect(row?.snapshot_wording).toBeUndefined();
+  }
+});
 
 it.each([400, 403, 404, 422, 429, 500, 'bot-check', 'malformed', 'wrong-language'] as const)(
   'preserves the unresolved result when optional enacted scope returns %s',
@@ -294,19 +391,14 @@ it('resolves side-by-side snapshot versions through provisions and chapter wordi
       '</subsection>',
       `<paragraph eId="${moment}__para_2v${earliest}"><num>2)</num><content><p>Old second item.</p></content></paragraph><paragraph eId="${moment}__para_3v${earliest}"><content><p>Closing clause.</p></content></paragraph></subsection>`,
     ),
-  ]
-    .map((body) => /<section[\s\S]+<\/section>/.exec(body)?.[0])
-    .join('');
+  ].map((body) => /<section[\s\S]+<\/section>/.exec(body)?.[0]);
   const chapterRule =
     '<crossHeading>Cross-heading.</crossHeading><hcontainer><content><p>Chapter-only rule.</p></content></hcontainer>';
   const { statute } = scenario(
     201,
     {
-      [earliest]: wording('Current item.', { sectionLabel: earliest }).replace(
-        '</chapter>',
-        `${chapterRule}</chapter>`,
-      ),
-      [latest]: `<body><chapter eId="chp_1"><num>1 luku</num>${variants}${chapterRule}</chapter></body>`,
+      [earliest]: `<body><chapter eId="chp_1"><num>1 luku</num>${variants[1]}${chapterRule}</chapter></body>`,
+      [latest]: `<body><chapter eId="chp_1"><num>1 luku</num>${variants.join('')}${chapterRule}</chapter></body>`,
     },
     { [earliest]: '2023-01-01', [latest]: '2026-01-01' },
   );
@@ -343,6 +435,8 @@ it('resolves side-by-side snapshot versions through provisions and chapter wordi
       pending
         ? {
             status: 'not_yet_in_force',
+            predecessor: 'unresolved',
+            unresolved: [{ path: `${moment}__para_3`, reason: 'ambiguous_element_identity' }],
             snapshot_wording: expect.stringContaining('Pending third item.'),
             evidence: expect.arrayContaining([
               expect.objectContaining({
@@ -354,6 +448,10 @@ it('resolves side-by-side snapshot versions through provisions and chapter wordi
           }
         : { status: 'found', in_force_wording: expect.stringContaining('Pending third item.') },
     );
+    if (pending) {
+      expect(results?.[3]?.in_force_wording).toBeUndefined();
+      expect(results?.[3]?.evidence?.map(({ label }) => label)).toEqual([latest]);
+    }
     expect(results?.[4]).toMatchObject({ status: 'not_found' });
     const chapter = await runToolContract(filawGetStatute, { statute, asof, part: '1' });
     expectTextParity(chapter);
@@ -380,6 +478,8 @@ it('resolves side-by-side snapshot versions through provisions and chapter wordi
       },
     ],
   });
+  const [exactResult] = filawGetProvision.output.parse(exact.structuredContent).provisions ?? [];
+  expect(exactResult?.markdown).toBeUndefined();
 });
 
 it.each([

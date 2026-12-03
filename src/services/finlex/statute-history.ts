@@ -5,9 +5,16 @@
 
 import { McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
+import { normalizeIdentifier, parseAddress, provisionIdentifier } from './citation-grammar.js';
 import { getDocument } from './client.js';
-import { enactedChapterScope } from './enacted-chapter-scope.js';
-import { actNumber, amendmentRows, statuteBasics, statuteLabel } from './statute-metadata.js';
+import { type EnactedScope, enactedScope } from './enacted-chapter-scope.js';
+import {
+  actNumber,
+  amendmentRows,
+  statuteBasics,
+  statuteLabel,
+  statuteWork,
+} from './statute-metadata.js';
 import { attr, children, expressionUri, first, markdown, plain, subsectionMarker } from './xml.js';
 
 type Snapshot = ReturnType<typeof statuteSnapshot>;
@@ -206,6 +213,37 @@ function equivalentParent(node: Element, other: Element): boolean {
   );
 }
 
+function predecessorMatches(node: Element, candidate: Element): boolean {
+  const number = (element: Element) =>
+    normalizeIdentifier(
+      plain(children(element, 'num')[0]).replace(/^\(|\s*(?:§|luku|kap\.?|[.)])$/giu, ''),
+    );
+  return (
+    candidate.localName === node.localName &&
+    equivalentParent(node, candidate) &&
+    number(candidate) === number(node)
+  );
+}
+
+const chapterNumber = new RegExp(String.raw`^(${provisionIdentifier})\s+(?:luku|kap\.?)$`, 'iu');
+
+function enactedTarget(node: Element, path: string): EnactedScope | undefined {
+  const chapter = /(?:^|__)chp_([^_/]+)/u.exec(path)?.[1];
+  if (!chapter) return undefined;
+  const section = /(?:^|__)sec_([^_/]+)/u.exec(path)?.[1];
+  let printedSection: string | undefined;
+  for (let current: Element | null = node; current; current = current.parentElement) {
+    const number = plain(children(current, 'num')[0]);
+    if (current.localName === 'section') printedSection = parseAddress(number)?.section;
+    if (current.localName === 'chapter') {
+      const printedChapter = chapterNumber.exec(number)?.[1];
+      if (printedChapter && normalizeIdentifier(printedChapter) !== chapter) return undefined;
+      break;
+    }
+  }
+  return printedSection && printedSection === section ? { chapter, section } : { chapter };
+}
+
 function previousNode(snapshot: Snapshot, node: Element, branch?: string): Element | undefined {
   const path = elementPath(node);
   if (path) {
@@ -213,16 +251,15 @@ function previousNode(snapshot: Snapshot, node: Element, branch?: string): Eleme
       .get(path)
       ?.filter((candidate) => !branch || controllingVersion(candidate).label === branch);
     const candidate = matches?.length === 1 ? matches[0] : undefined;
-    return candidate && candidate.localName === node.localName && equivalentParent(node, candidate)
-      ? candidate
-      : undefined;
+    return candidate && predecessorMatches(node, candidate) ? candidate : undefined;
   }
   const parent = node.parentElement;
   const oldParent = parent && previousNode(snapshot, parent, branch);
   if (!parent || !oldParent || !node.localName) return undefined;
   const siblings = children(parent, node.localName);
   const older = children(oldParent, node.localName);
-  return siblings.length === older.length ? older[siblings.indexOf(node)] : undefined;
+  const candidate = siblings.length === older.length ? older[siblings.indexOf(node)] : undefined;
+  return candidate && predecessorMatches(node, candidate) ? candidate : undefined;
 }
 
 function sameWording(node: Element, candidate: Element, expression: string): boolean {
@@ -258,14 +295,14 @@ export function statuteHistory(
   const [, year, number, language] = /\/(\d{4})\/([^/]+)\/(fin|swe)@/.exec(latest.uri) ?? [];
   const expressionPrefix = latest.uri.slice(0, latest.uri.lastIndexOf('@') + 1);
   const cache = new Map<string, Promise<Snapshot | undefined>>();
-  const enactedScopes = new Map<string, Promise<ReadonlySet<string> | undefined>>();
+  const enactedScopes = new Map<string, Promise<readonly EnactedScope[] | undefined>>();
   if (latest.label) cache.set(latest.label, Promise.resolve(latest));
 
   function amendmentScope(uri: string) {
     let scope = enactedScopes.get(uri);
     if (!scope && enactedScopes.size < 6) {
       scope = getDocument(`${uri}/fin@`, signal, { attemptTimeoutMs: 6_000 })
-        .then((doc) => doc && enactedChapterScope(doc, finnishTitle))
+        .then((doc) => doc && enactedScope(doc, statuteWork(latest.uri), finnishTitle))
         .catch((error: unknown): undefined => {
           signal.throwIfAborted();
           // Only a validated enactment can disprove overlap. Retain conflicting_effect on source failures.
@@ -540,7 +577,7 @@ export function statuteHistory(
         const candidate = predecessor?.length === 1 ? predecessor[0] : undefined;
         return issue(
           'unconfirmed_restoration',
-          older && candidate && equivalentParent(node, candidate)
+          older && candidate && predecessorMatches(node, candidate)
             ? [cite(older, path, controllingVersion(candidate).label)]
             : [],
         );
@@ -557,12 +594,7 @@ export function statuteHistory(
         const older = await fetchVersion(predecessorLabel);
         if (!older) return { ...issue('missing_predecessor'), state: 'future' };
         const candidates = older.paths.get(path);
-        if (
-          candidates?.length === 1 &&
-          candidates[0] &&
-          candidates[0].localName === node.localName &&
-          equivalentParent(node, candidates[0])
-        ) {
+        if (candidates?.length === 1 && candidates[0] && predecessorMatches(node, candidates[0])) {
           const currentOverlay = overlay ?? futureOverlay(snapshot, node, version.label, asof);
           const predecessor = await resolve(older, candidates[0], path, currentOverlay);
           const remaining = overlay ? [] : [...currentOverlay.wording.entries()];
@@ -610,10 +642,18 @@ export function statuteHistory(
         for (const [label, amendment] of competing) {
           const candidate = labels.includes(label) ? await fetchVersion(label) : undefined;
           if (!candidate) {
-            const chapter = /(?:^|__)chp_([^_/]+)/u.exec(path)?.[1];
-            if (chapter && !labels.includes(label)) {
+            const target = enactedTarget(node, path);
+            if (target && !labels.includes(label)) {
               const scope = await amendmentScope(amendment.uri);
-              if (scope && !scope.has(chapter)) continue;
+              if (
+                scope &&
+                !scope.some(
+                  (entry) =>
+                    entry.chapter === target.chapter &&
+                    (!entry.section || !target.section || entry.section === target.section),
+                )
+              )
+                continue;
             }
             const recorded = cite(snapshot, path, label);
             return issue('conflicting_effect', [

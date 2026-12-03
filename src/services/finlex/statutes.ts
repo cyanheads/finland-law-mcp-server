@@ -8,6 +8,7 @@ import type { Element } from '@xmldom/xmldom';
 import { type Address, normalizeIdentifier, parseAddress } from './citation-grammar.js';
 import { getDocument } from './client.js';
 import { documentTitle, credit as finlexCredit } from './document-metadata.js';
+import { editorialScope } from './editorial-scope.js';
 import { resolveStatute } from './identity.js';
 import {
   type Evidence,
@@ -20,6 +21,7 @@ import {
 import {
   amendmentRows,
   commencementBlocks,
+  decreeTitles,
   helsinkiToday,
   originalReference,
   statuteBasics,
@@ -391,8 +393,12 @@ export async function getProvision(
       return {
         ...result,
         status: 'found' as const,
-        markdown: versionMatches && !identity.asof ? undefined : resolved.text,
+        markdown: !identity.asof && !versionMatches ? resolved.text : undefined,
         in_force_wording: identity.asof ? resolved.text : undefined,
+        snapshot_wording:
+          identity.asof && result.snapshot_wording === resolved.text
+            ? undefined
+            : result.snapshot_wording,
       };
     }),
   );
@@ -479,9 +485,22 @@ export async function getStatute(
   const { doc, uri } = snapshot;
   const citations = await statuteReferences(doc, work, input.language, signal);
   const base = { ...identity, ...basics, ...citations, part };
+  const outlineDecrees = async () => {
+    if (part || !citations.issued_under_this_act.length) return {};
+    const { rows, notices } = await decreeTitles(
+      citations.issued_under_this_act,
+      input.language,
+      signal,
+    );
+    return {
+      issued_under_this_act: rows,
+      ...(notices.length && { notices: [...(identity.notices ?? []), ...notices] }),
+    };
+  };
   if (!statuteHasText(doc)) {
     return {
       ...base,
+      ...(await outlineDecrees()),
       status: 'title_only' as const,
       guidance: 'Finlex serves the title only. Consult the available manifestation links.',
     };
@@ -521,7 +540,12 @@ export async function getStatute(
   );
   const sectionsByChapter = Map.groupBy(
     logicalSiblings(snapshot.sections).map((node) => ({ node, address: addressOf(node) })),
-    ({ address }) => address?.chapter,
+    ({ node }) => {
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (parent.localName === 'chapter') return elementPath(parent) ?? parent;
+      }
+      return;
+    },
   );
   const summarizeSection = async ({
     node,
@@ -535,7 +559,7 @@ export async function getStatute(
       const number = numberOf(node, 'chp');
       const [result, sections] = await Promise.all([
         chapter ? history.resolve(node) : undefined,
-        Promise.all((sectionsByChapter.get(number) ?? []).map(summarizeSection)),
+        Promise.all((sectionsByChapter.get(elementPath(node) ?? node) ?? []).map(summarizeSection)),
       ]);
       if (!result) {
         return {
@@ -568,6 +592,7 @@ export async function getStatute(
   const status = chapter && !chosen.length ? ('part_not_found' as const) : ('found' as const);
   return {
     ...base,
+    ...(await outlineDecrees()),
     status,
     chapters: chapterRows,
     commencement_blocks: evidence.blocks,
@@ -581,7 +606,7 @@ export async function getStatute(
   };
 }
 
-/** List amendment acts and filter on recorded commencement or current legal status. */
+/** List amendment acts with filters for recorded dates, status, and editorial section scope. */
 export async function listAmendments(
   input: {
     statute: string;
@@ -589,11 +614,25 @@ export async function listAmendments(
     effective_from?: string | undefined;
     effective_to?: string | undefined;
     status?: string | undefined;
+    provision?: Provision | undefined;
     limit: number;
     offset: number;
   },
   signal: AbortSignal,
 ) {
+  const requested = input.provision;
+  let provision = typeof requested === 'string' ? parseAddress(requested) : requested;
+  if (
+    requested &&
+    (!provision || provision.subsection !== undefined || provision.item !== undefined)
+  )
+    throw validationError('Select a section without a subsection or item.', {
+      reason: 'invalid_amendment_provision',
+    });
+  if (provision) {
+    const chapter = provision.chapter && normalizeIdentifier(provision.chapter);
+    provision = { section: normalizeIdentifier(provision.section), ...(chapter && { chapter }) };
+  }
   const from = input.effective_from?.trim() || undefined;
   const to = input.effective_to?.trim() || undefined;
   if (from && to && from > to)
@@ -604,8 +643,23 @@ export async function listAmendments(
   const selector = { language: input.language, asof, ...credit };
   const identity = await resolveStatute(input.statute, 'consolidated', input.language, signal);
   if (identity.status !== 'found') return { ...identity, ...selector };
+  if (provision && !provision.chapter && desc(identity.doc, 'chapter').length) {
+    const section = provision.section;
+    const chapters = new Set(
+      desc(identity.doc, 'section').flatMap((node) => {
+        const address = addressOf(node);
+        return address?.section === section ? [address.chapter] : [];
+      }),
+    );
+    if (chapters.size !== 1)
+      throw validationError('Specify a chapter to identify the requested section.', {
+        reason: 'ambiguous_amendment_provision',
+      });
+    const chapter = chapters.values().next().value;
+    if (chapter) provision = { ...provision, chapter };
+  }
   const labels = await versionCatalog(identity.uri, input.language, signal);
-  const rows = [...amendmentRows(identity.doc)]
+  const candidates = [...amendmentRows(identity.doc)]
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([label, row]) => {
       const start = row.starts[0];
@@ -636,6 +690,15 @@ export async function listAmendments(
         ((!from && !to) ||
           row.effective_from.some((date) => (!from || date >= from) && (!to || date <= to))),
     );
+  let unscoped = 0;
+  const rows = provision
+    ? candidates.flatMap((row) => {
+        const scope = editorialScope(row.editorial_note, provision);
+        if (scope.match) return [{ ...row, change: scope.change }];
+        if (scope.uncertain) unscoped++;
+        return [];
+      })
+    : candidates;
   const limit = Math.min(input.limit, 100);
   const next = input.offset + limit;
   return {
@@ -645,6 +708,7 @@ export async function listAmendments(
     expression_uri: expressionUri(identity.doc),
     first_served_version: labels[0],
     rows: rows.slice(input.offset, next),
+    ...(provision && { unscoped_rows: unscoped }),
     limit,
     offset: input.offset,
     total: rows.length,

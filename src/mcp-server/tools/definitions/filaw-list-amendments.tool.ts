@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { listAmendments } from '@/services/finlex/statutes.js';
 import { inputLanguage } from '@/services/finlex/vocabulary.js';
-import { day, missFields, statute, statuteJson } from './statute-schemas.js';
+import { day, missFields, provisionSelector, statute, statuteJson } from './statute-schemas.js';
 
 const amendmentStatus = z
   .enum(['adopted', 'in_force', 'expired', 'unknown'])
@@ -19,11 +19,16 @@ const amendmentStatus = z
 export const filawListAmendments = tool('filaw_list_amendments', {
   title: 'List Finnish Statute Amendments',
   description:
-    'Page through a consolidated statute’s amending acts, newest first by year and number. Filter by recorded commencement date or current status in Europe/Helsinki. Find preparatory works and served version labels where available. Use filaw_get_statute with collection as_enacted to read an amending act.',
+    'Page through a consolidated statute’s amending acts, newest first by year and number. Filter by commencement date, current status in Europe/Helsinki, or section mentions in Finlex editorial notes. Editorial notes may omit changes. Find preparatory works and served version labels where available. Use filaw_get_statute with collection as_enacted to read an amending act.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     statute,
     language: inputLanguage,
+    provision: provisionSelector
+      .optional()
+      .describe(
+        'Match a section such as 7:3 or 7 luku 3 § in Finlex editorial notes. Include the chapter for an ambiguous section. Subsections and items are not accepted.',
+      ),
     effective_from: day.optional().describe('Earliest recorded commencement date, inclusive.'),
     effective_to: day.optional().describe('Latest recorded commencement date, inclusive.'),
     status: z
@@ -65,6 +70,12 @@ export const filawListAmendments = tool('filaw_list_amendments', {
             effective_from: z.array(z.string()).describe('Recorded start dates.'),
             effective_to: z.array(z.string()).describe('Recorded last effective days.'),
             editorial_note: z.string().optional().describe('Finlex editorial note.'),
+            change: z
+              .enum(['amended', 'added', 'repealed'])
+              .optional()
+              .describe(
+                'Single operation established by the editorial note for the selected section.',
+              ),
             commencement: z
               .string()
               .optional()
@@ -80,10 +91,32 @@ export const filawListAmendments = tool('filaw_list_amendments', {
     limit: z.number().optional().describe('Effective page size.'),
     offset: z.number().optional().describe('Effective page offset.'),
     total: z.number().optional().describe('Number of matching amendment acts.'),
+    unscoped_rows: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Rows excluded by the provision filter because their editorial scope is uncertain, counted after date and status filters and before pagination.',
+      ),
     next_offset: z.number().optional().describe('Offset for the next page if more rows match.'),
     limit_clamp: z.string().optional().describe('Notice when the page size was clamped.'),
   }),
   errors: [
+    {
+      reason: 'invalid_amendment_provision',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The selector is not a section address or includes a subsection or item.',
+      recovery: 'Use a section address such as 7:3 without a subsection or item.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'ambiguous_amendment_provision',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The section number alone does not identify one provision in a chaptered statute.',
+      recovery: 'Include both the chapter and section, for example 7:3.',
+      thrownBy: 'service',
+    },
     {
       reason: 'invalid_finlex_xml',
       code: JsonRpcErrorCode.SerializationError,

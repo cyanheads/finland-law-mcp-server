@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   isDecisionCitation,
+  isProposalCitation,
   parseDecisionCitation,
   parseProposalCitation,
   parseStatuteCitation,
@@ -102,7 +103,7 @@ async function lookup(
     };
   }
 
-  if (/^HE(?=\s|$)/i.test(text)) {
+  if (isProposalCitation(text)) {
     const id = parseProposalCitation(text);
     if (!id) return miss('parse', proposalGuidance);
     const path = `/akn/fi/doc/${proposalSlug}/${id.year}/${id.number}/${language}@`;
@@ -149,7 +150,7 @@ async function lookup(
 export const lookupCitationTool = tool('filaw_lookup_citation', {
   title: 'Resolve Finlex Citations',
   description:
-    'Resolve statutes, government proposals, and KKO, KHO, TT or MAO decisions by citation. Use a statute number, exact title, or supported abbreviation, with an optional provision address. SK selects the Statute Book text. HE, court numbers, and ECLIs identify proposals and decisions.',
+    'Resolve statutes, government proposals, and KKO, KHO, TT or MAO decisions by citation. Use a statute number, exact title, or supported abbreviation, with optional provision addresses. SK selects the Statute Book text. HE and RP identify proposals. Court numbers include Swedish HD and HFD. Numeric Finnish ECLIs are also accepted.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     citations: z

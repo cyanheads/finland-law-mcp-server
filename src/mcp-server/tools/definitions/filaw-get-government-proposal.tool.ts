@@ -67,10 +67,14 @@ function headings(root: Element) {
 export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
   title: 'Read Finnish Government Proposal',
   description:
-    'Read a Finnish government proposal by HE number. Filter the outline by maximum depth or a parent heading, then pass a heading selector as part to read its text in Finnish or Swedish. PDF-only proposals include a download link.',
+    'Read a Finnish government proposal by HE or RP number. Filter the outline by maximum depth or a parent heading, then pass a heading selector as part to read its text in Finnish or Swedish. PDF-only proposals include a download link.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
-    proposal: z.string().trim().min(1).describe('HE number, for example HE 157/2000 or 157/2000.'),
+    proposal: z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Proposal number such as HE 157/2000, RP 157/2000 rd, or 157/2000.'),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe).'),
     part: z
       .string()
@@ -182,7 +186,7 @@ export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
       reason: 'invalid_proposal',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The proposal number does not contain a number and four-digit year.',
-      recovery: 'Supply the proposal number in HE 157/2000 form.',
+      recovery: 'Supply a number and year, such as HE 157/2000 or RP 157/2000 rd.',
     },
     {
       reason: 'outline_filters_with_part',

@@ -63,7 +63,7 @@ Each tool exposes the same data in `content[]` and `structuredContent`. Use loss
 
 ### Server identity and instructions
 
-[`src/index.ts`](src/index.ts) registers the ten tools and sets both `name` and `title` to `finland-law-mcp-server`, the unscoped package name (`lint:packaging` enforces the match). The framework reads the description from `package.json`, so `createApp()` doesn't repeat it. `instructions` sends Finlex orientation on every `initialize`: citation lookup, dated reads and their evidence, search scope, and the source attribution. `usageReporting` names the report endpoint; nothing is sent unless the user sets `MCP_USAGE_REPORTING=true`.
+[`src/index.ts`](src/index.ts) registers the ten tools and sets both `name` and `title` to `finland-law-mcp-server`. The npm package is `@cyanheads/finland-law-mcp-server`. The framework reads the description from `package.json`, so `createApp()` doesn't repeat it. `instructions` sends Finlex orientation on every `initialize`: citation lookup, dated reads and their evidence, search scope, and the source attribution. `usageReporting` names the report endpoint; nothing is sent unless the user sets `MCP_USAGE_REPORTING=true`.
 
 [`.env.example`](.env.example) lists framework settings. Finlex requires no server-specific environment variables.
 

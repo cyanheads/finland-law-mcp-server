@@ -4,7 +4,7 @@ description: Trace Finnish law in force on a date, follow amendments to preparat
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Identifiers
@@ -22,4 +22,4 @@ metadata:
 
 For a court headnote, pass a returned `cited_provisions[].provision_input` to `filaw_get_provision` to read the cited addresses on the decision date. Check the court’s reasoning for the date relevant to the facts before treating that wording as the law it applied.
 
-To trace legislative history, match the provision evidence's `act` to `rows[].act` in `filaw_list_amendments`. Use that row's `preparatory_works` for the amendment or `filaw_get_statute`'s `preparatory_works` for the original act. Take the HE number to `filaw_get_government_proposal`. Reuse an outline's heading `selector` with the same proposal expression and language.
+To trace legislative history, pass a chapter and section such as `7:3` to `filaw_list_amendments` as `provision`. Check `unscoped_rows` before drawing a conclusion from an empty result. When a dated provision already identifies a controlling `act`, look for that number in the unfiltered amendment list if the editorial-note filter misses it. Use the row's `preparatory_works` for the amendment or `filaw_get_statute`'s `preparatory_works` for the original act. Pass the HE or RP number to `filaw_get_government_proposal`. Reuse an outline's heading `selector` with the same proposal expression and language.

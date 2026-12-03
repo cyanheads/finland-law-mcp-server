@@ -52,7 +52,7 @@ const selection = z
       .trim()
       .min(1)
       .describe(
-        'Published decision citation, numeric Finnish ECLI, or exact Finlex decision URI returned by search.',
+        'Published decision citation such as KKO:2024:12 or HD:2024:12, numeric Finnish ECLI, or exact Finlex decision URI returned by search.',
       ),
     z
       .object({
@@ -81,6 +81,12 @@ const citationSchema = z
       .describe('Input for filaw_get_provision to read the cited wording as of the decision date.'),
   })
   .describe('One provision cited in the headnote.');
+
+/** Exclude future-year acts using only the published act number and decision date. */
+function eligibleDecisionDate(asof: string | undefined, statuteYear: string) {
+  return asof && statuteYear <= asof.slice(0, 4) ? asof : undefined;
+}
+
 function citations(intro: Element | undefined, uri: string, language: Language, date?: string) {
   const items = new Map<string, z.infer<typeof citationSchema>>();
   const asof =
@@ -100,8 +106,9 @@ function citations(intro: Element | undefined, uri: string, language: Language, 
       const path = documentPath(target) ?? documentPath(`${target}/${language}@`);
       const [, , , family, collection, year, number] = path?.split('/') ?? [];
       const row: z.infer<typeof citationSchema> = { text: label, url };
+      const eligibleDate = year && eligibleDecisionDate(asof, year);
       if (
-        asof &&
+        eligibleDate &&
         provisions &&
         cited?.collection !== 'as_enacted' &&
         family === 'act' &&
@@ -113,7 +120,7 @@ function citations(intro: Element | undefined, uri: string, language: Language, 
           statute: `${number}/${year}`,
           collection: 'consolidated',
           language,
-          asof,
+          asof: eligibleDate,
           provisions,
         };
       }
@@ -135,21 +142,16 @@ function citations(intro: Element | undefined, uri: string, language: Language, 
           `/akn/fi/act/${slug}/${id.year}/${id.number}/${language}@${suffix}`,
           uri,
         );
-      }
-      const statute =
-        known ??
-        (id?.number.includes('-') ? citation.statute : undefined) ??
-        (citation.statute.toLowerCase() === 'suomen perustuslaki'
-          ? knownStatuteNumber('PL')
-          : undefined);
-      if (statute && asof && citation.collection === 'consolidated') {
-        row.provision_input = {
-          statute,
-          collection: citation.collection,
-          language,
-          asof,
-          provisions: citation.provisions,
-        };
+        const eligibleDate = eligibleDecisionDate(asof, id.year);
+        if (eligibleDate && citation.collection === 'consolidated') {
+          row.provision_input = {
+            statute: `${id.number}/${id.year}`,
+            collection: citation.collection,
+            language,
+            asof: eligibleDate,
+            provisions: citation.provisions,
+          };
+        }
       }
     }
     items.set(text, row);
