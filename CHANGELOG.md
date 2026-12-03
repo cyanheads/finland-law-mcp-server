@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-03 · ⚠️ Breaking
+
+Trace the amendment history of Finnish provisions and resolve Finnish and Swedish citations.
+
 ## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-02 · ⚠️ Breaking
 
 Read dated Finnish provisions from court citations and narrow Finlex searches and proposal outlines.
