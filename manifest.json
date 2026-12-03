@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "finland-law-mcp-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Search and read Finnish statutes, court decisions, and government proposals from Finlex, resolve citations, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "repository": {
