@@ -4,7 +4,7 @@ description: Trace Finnish law in force on a date, follow amendments to preparat
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Identifiers
@@ -16,6 +16,7 @@ metadata:
 ## Gates
 
 - Before stating what a provision said on a date, check its individual status in `filaw_get_provision`. On a dated read, `in_force_wording` establishes the earlier text for a future change when available. If a path is `unresolved`, report `proven_wording` separately and carry the affected paths and reasons. Treat `snapshot_wording` and `snapshot_variants` as source observations. Use each path's `evidence`, and follow `commencement_label` into `commencement_blocks` when present. Read the published transition before applying a date to the provision. Amendment rows describe recorded dates and status today, so use the provision evidence for the requested date.
+- Before numbering a subsection in an amending act read with `as_enacted`, check for `– – –`. It marks parts the act leaves out, and a subsection printed after one has no `(n)` label and no numeric address. Never count its position. Read the whole section, then place the subsection in the amended statute's consolidated text.
 - Before reporting a record absent, check the requested language, the collection, and the source's coverage in `filaw_list_reference`. Finlex Open Data searches metadata, including titles and exact keyword labels. For an empty decision search, take a keyword from `filaw_get_decision` on a related case. Narrow the year range for recent cases because search pages start with the oldest. Continue a search with `next_cursor` and the same filters. A historical summary or PDF-only proposal may establish a published record even when selectable full text is unavailable.
 
 ## Workflows
