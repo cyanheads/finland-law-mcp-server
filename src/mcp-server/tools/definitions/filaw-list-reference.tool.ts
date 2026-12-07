@@ -174,7 +174,12 @@ export const listReferenceTool = tool('filaw_list_reference', {
         {
           kind: 'Market Court decision',
           example: 'MAO:1/2025',
-          rule: 'MAO followed by number/year.',
+          rule: 'MAO followed by number/year, keeping any letter prefix, as in MAO:H244/2021. A two-digit year, as in MAO:19/21, means the Market Court year since 1979 that ends in those digits.',
+        },
+        {
+          kind: 'KHO summary archive decision',
+          example: 'KHO 1.10.1946/2489',
+          rule: 'KHO followed by issue date and archive number, keeping any letter prefix, as in KHO 7.4.2021/H1157. The date form selects summary_archive.',
         },
         {
           kind: 'consolidated expression',

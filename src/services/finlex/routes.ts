@@ -15,8 +15,18 @@ import {
   translationSlug,
 } from './vocabulary.js';
 
-/** Finlex's unversioned decision path identifier, including an optional historical series. */
-export const decisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-)?[0-9]+';
+/**
+ * Finlex's unversioned decision path identifier: digits after an optional historical series
+ * (`A-II-80`, `II-81`) or a single letter (`H244`). The letter is part of the identity.
+ */
+export const decisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-|[A-Z])?[0-9]+';
+
+/**
+ * The structured decision selector's advertised `number` pattern, as released: digits after an
+ * optional historical series only. Letter-prefixed numbers (`H244`) resolve through a decision URI
+ * or published citation, so the tool's advertised input schema stays unchanged.
+ */
+export const seriesDecisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-)?[0-9]+';
 
 /** Base URL for Finlex's open-data API and source links. */
 export const finlexApiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';

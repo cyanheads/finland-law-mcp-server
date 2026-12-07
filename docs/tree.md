@@ -1,6 +1,6 @@
 # finland-law-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 22:48:29
+Generated on: 2026-12-07 17:20:13
 
 ```text
 finland-law-mcp-server/
@@ -188,7 +188,8 @@ finland-law-mcp-server/
 │   │   ├── finlex-statutes.int.test.ts
 │   │   ├── finlex-temporal-evidence.int.test.ts
 │   │   ├── finlex-title-resolution.int.test.ts
-│   │   └── finlex-transport.int.test.ts
+│   │   ├── finlex-transport.int.test.ts
+│   │   └── scan-timing.ts
 │   └── tools/
 │       └── blank-language.test.ts
 ├── .dockerignore

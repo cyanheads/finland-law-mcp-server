@@ -32,7 +32,16 @@ import {
   statuteWork,
 } from './statute-metadata.js';
 import type { Language, StatuteCollection } from './vocabulary.js';
-import { attr, children, desc, expressionUri, markdown, plain } from './xml.js';
+import {
+  attr,
+  children,
+  desc,
+  expressionUri,
+  isOmission,
+  markdown,
+  plain,
+  subsectionNumber,
+} from './xml.js';
 
 type Provision = Address | string;
 type Selection = {
@@ -44,6 +53,8 @@ type Selection = {
 };
 const missGuidance =
   'Use filaw_get_statute for the outline or filaw_list_amendments for other versions.';
+const partialSectionGuidance =
+  'This text prints only part of the section. Omitted parts show as – – –, and a subsection after an omission has no stated number. Request the section without a subsection or item to read every printed part.';
 const identityGuidance =
   'Use filaw_lookup_citation or filaw_search_statutes to confirm the statute. Try the other language if the expression is missing.';
 const credit = { source_credit: finlexCredit };
@@ -195,9 +206,7 @@ function resolveAddress(
     if (canonical?.section !== sectionId || (chapter && canonical.chapter !== chapter)) return [];
     const moments = children(section, 'subsection');
     const scopes = address.subsection
-      ? moments.filter(
-          (moment, index) => Number(numberOf(moment, 'subsec') ?? index + 1) === address.subsection,
-        )
+      ? moments.filter((moment) => subsectionNumber(moment) === address.subsection)
       : moments;
     if (!address.item) {
       return address.subsection
@@ -209,6 +218,7 @@ function resolveAddress(
     }
     const parents = address.subsection || moments.length ? scopes : [section];
     return parents.flatMap((scope) => {
+      const subsection = scope === section ? undefined : subsectionNumber(scope);
       const items = ['paragraph', 'point', 'item'].flatMap((tag) => desc(scope, tag));
       return items
         .filter((item) => {
@@ -223,14 +233,19 @@ function resolveAddress(
           node,
           address: {
             ...canonical,
-            ...(scope !== section
-              ? { subsection: Number(numberOf(scope, 'subsec') ?? moments.indexOf(scope) + 1) }
-              : {}),
+            ...(subsection !== undefined && { subsection }),
             item: address.item,
           },
         }));
     });
   });
+}
+
+/** The section at this address prints only some of its parts, so a narrower miss is not final. */
+function printsPart(sections: Element[], address: Address): boolean {
+  return resolveAddress(sections, { section: address.section, chapter: address.chapter }).some(
+    ({ node }) => desc(node, 'hcontainer').some(isOmission),
+  );
 }
 
 /** Index only commencement blocks cited by evidence actually returned to the caller. */
@@ -336,17 +351,34 @@ export async function getProvision(
         }
       }
       const match = matches[0];
-      if (!match) return { status: 'not_found' as const, requested, guidance: missGuidance };
+      if (!match)
+        return {
+          status: 'not_found' as const,
+          requested,
+          guidance:
+            (address.subsection || address.item) && printsPart(source.sections, address)
+              ? partialSectionGuidance
+              : missGuidance,
+        };
       const path = elementPath(match.node);
       const samePath = path && matches.every(({ node }) => elementPath(node) === path);
       const versionMatches = samePath && versionGroup(matches.map(({ node }) => node));
-      if (matches.length > 1 && !samePath)
+      if (matches.length > 1 && !samePath) {
+        const candidates = matches.map((item) => item.address);
+        // Items in unnumbered subsections share one address, which leaves nothing to choose.
+        const repeated =
+          new Set(candidates.map((candidate) => JSON.stringify(candidate))).size <
+          candidates.length;
         return {
           status: 'ambiguous' as const,
           requested,
-          candidates: matches.map((item) => item.address),
-          guidance: 'Choose a chapter or subsection from the candidates.',
+          candidates,
+          guidance:
+            repeated && printsPart(source.sections, address)
+              ? partialSectionGuidance
+              : 'Choose a chapter or subsection from the candidates.',
         };
+      }
       const resolved = versionMatches
         ? await history.resolveGroup(versionMatches, source)
         : await history.resolve(match.node, source, branch);
@@ -643,7 +675,9 @@ export async function listAmendments(
   const selector = { language: input.language, asof, ...credit };
   const identity = await resolveStatute(input.statute, 'consolidated', input.language, signal);
   if (identity.status !== 'found') return { ...identity, ...selector };
-  if (provision && !provision.chapter && desc(identity.doc, 'chapter').length) {
+  // The one chapter holding the section number in the current text, which chapterless notes name.
+  let sectionChapter: string | undefined;
+  if (provision && desc(identity.doc, 'chapter').length) {
     const section = provision.section;
     const chapters = new Set(
       desc(identity.doc, 'section').flatMap((node) => {
@@ -651,12 +685,12 @@ export async function listAmendments(
         return address?.section === section ? [address.chapter] : [];
       }),
     );
-    if (chapters.size !== 1)
+    if (chapters.size === 1) sectionChapter = chapters.values().next().value;
+    else if (!provision.chapter)
       throw validationError('Specify a chapter to identify the requested section.', {
         reason: 'ambiguous_amendment_provision',
       });
-    const chapter = chapters.values().next().value;
-    if (chapter) provision = { ...provision, chapter };
+    if (!provision.chapter && sectionChapter) provision = { ...provision, chapter: sectionChapter };
   }
   const labels = await versionCatalog(identity.uri, input.language, signal);
   const candidates = [...amendmentRows(identity.doc)]
@@ -693,7 +727,7 @@ export async function listAmendments(
   let unscoped = 0;
   const rows = provision
     ? candidates.flatMap((row) => {
-        const scope = editorialScope(row.editorial_note, provision);
+        const scope = editorialScope(row.editorial_note, provision, sectionChapter);
         if (scope.match) return [{ ...row, change: scope.change }];
         if (scope.uncertain) unscoped++;
         return [];

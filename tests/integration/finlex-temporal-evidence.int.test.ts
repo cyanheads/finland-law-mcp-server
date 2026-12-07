@@ -560,6 +560,86 @@ it('preserves partial composed wording with source numbering and reports each un
   ]);
 });
 
+/** Same-path subsection variants and a variant section holding only its amended subsections. */
+function subsectionVariants(adopted: boolean) {
+  const moment = (path: string, text: string) =>
+    `<subsection eId="${path}"><content><p>${text}</p></content></subsection>`;
+  const sec = (number: number, label?: string) => versioned(`chp_1__sec_${number}`, label);
+  return `<body><chapter eId="chp_1"><num>1 luku</num>
+    <section eId="${sec(1)}"><num>1 §</num>${moment(`${sec(1)}__subsec_1`, 'First.')}${moment(`${sec(1)}__subsec_2`, 'Second.')}${moment(`${sec(1)}__subsec_3v${earliest}`, 'Current third.')}${adopted ? moment(`${sec(1)}__subsec_3v${latest}`, 'Adopted third.') : ''}</section>
+    <section eId="${sec(2)}"><num>2 §</num>${moment(`${sec(2)}__subsec_1`, 'First.')}${moment(`${sec(2)}__subsec_2`, 'Second.')}${adopted ? moment(`${sec(2)}__subsec_3v${latest}`, 'Recorded third.') : ''}${moment(`${sec(2)}__subsec_3`, 'Plain third.')}</section>
+    ${
+      adopted
+        ? `<section eId="${sec(3, latest)}"><num>3 §</num>${moment(`${sec(3, latest)}__subsec_1v${latest}`, 'Amended first.')}${moment(`${sec(3, latest)}__subsec_3v${latest}`, 'Amended third.')}</section>`
+        : `<section eId="${sec(3)}"><num>3 §</num>${['first', 'second', 'third'].map((text, index) => moment(`${sec(3)}__subsec_${index + 1}`, `Old ${text}.`)).join('')}</section>`
+    }
+  </chapter></body>`;
+}
+
+function variantScenario(number: number) {
+  return scenario(
+    number,
+    { [earliest]: subsectionVariants(false), [latest]: subsectionVariants(true) },
+    { [earliest]: '2023-01-01', [latest]: '2026-01-01' },
+  );
+}
+
+it('labels exact consolidated subsections by their eId number', async () => {
+  const { statute } = variantScenario(741);
+  const exact = await runToolContract(filawGetProvision, {
+    statute,
+    version: latest,
+    provisions: ['1:1', '1:2', '1:3'],
+  });
+  expectTextParity(exact);
+  const wordings = filawGetProvision.output
+    .parse(exact.structuredContent)
+    .provisions?.map(({ snapshot_wording }) => snapshot_wording);
+  expect(wordings).toEqual([
+    '1 §\n\n(1) First.\n\n(2) Second.\n\n(3) Current third.\n\n(3) Adopted third.',
+    '2 §\n\n(1) First.\n\n(2) Second.\n\n(3) Recorded third.\n\n(3) Plain third.',
+    '3 §\n\n(1) Amended first.\n\n(3) Amended third.',
+  ]);
+});
+
+it('labels dated consolidated subsection variants by their eId number', async () => {
+  const { statute } = variantScenario(742);
+  const address = (section: string, subsection: number) => ({ chapter: '1', section, subsection });
+  const expected = {
+    '2025-06-01': [
+      {
+        status: 'found',
+        address: address('1', 3),
+        in_force_wording: '(3) Current third.',
+        snapshot_variants: [
+          { label: latest, effective_from: '2026-01-01', wording: '(3) Adopted third.' },
+        ],
+      },
+      {
+        status: 'not_yet_in_force',
+        address: address('3', 3),
+        in_force_wording: '(3) Old third.',
+        snapshot_wording: '(3) Amended third.',
+      },
+      { status: 'found', address: address('3', 2), in_force_wording: '(2) Old second.' },
+    ],
+    '2026-01-01': [
+      { status: 'found', address: address('1', 3), in_force_wording: '(3) Adopted third.' },
+      { status: 'found', address: address('3', 3), in_force_wording: '(3) Amended third.' },
+      { status: 'not_found', guidance: expect.stringContaining('filaw_get_statute') },
+    ],
+  };
+  for (const [asof, rows] of Object.entries(expected)) {
+    const dated = await runToolContract(filawGetProvision, {
+      statute,
+      asof,
+      provisions: ['1:1 3 mom.', '1:3 3 mom.', '1:3 2 mom.'],
+    });
+    expectTextParity(dated);
+    expect(dated.structuredContent).toMatchObject({ provisions: rows });
+  }
+});
+
 it('preserves chapter-specific text and evidence while omitting represented section copies', async () => {
   const body = wording('Section wording.', { sectionLabel: latest })
     .replace(

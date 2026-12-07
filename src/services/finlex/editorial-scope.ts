@@ -16,6 +16,7 @@ const operationMarker =
 const operationSeparator = /(?:[,;]|\s(?:ja|sekä|och(?:\s+även)?))\s*$/iu;
 const separator = /\s*[,;]\s*|\s+(?:ja|sekä|och(?:\s+även)?)\s+/iu;
 const chapterOnly = new RegExp(String.raw`^(${provisionIdentifier})\s+(?:luku|kap\.?)$`, 'iu');
+const temporary = /^(?:väliaikaisesti|temporärt)\s+/iu;
 const sectionRef = new RegExp(
   String.raw`^(?:(?<chapter>${provisionIdentifier})\s+(?:luvun|kap\.?)\s+)?(?<start>${provisionIdentifier})(?:\s*[-–]\s*(?<end>${provisionIdentifier}))?(?<marker>\s*§(?::(?:ää|iä))?(?:\s+delvis)?|\s*§(?::[ns])?\s+(?<subpart>[1-9]\d*\s*(?:mom\.?|moment(?:tiin|tia|tin|ti|in)|st\.?|stycket|koht(?:aan|aa?)|punkten)(?:\s+[1-9]\d*\s*(?:koht(?:aan|aa?)|punkten))?))?$`,
   'iu',
@@ -41,33 +42,50 @@ function contains(start: string, end: string, section: string) {
   );
 }
 
-/** Return a proven section match, an uncertain exclusion, or a recognized nonmatch. */
-export function editorialScope(note: string | undefined, address: Address) {
+/**
+ * Return a proven section match, an uncertain exclusion, or a recognized nonmatch.
+ * `sectionChapter` is the chapter holding the selected section number in the current
+ * consolidated text when exactly one chapter does; a mention without a chapter resolves to it.
+ */
+export function editorialScope(
+  note: string | undefined,
+  address: Address,
+  sectionChapter: string | undefined,
+) {
   const operationsAtSection = new Set<Operation | undefined>();
   if (!note) return { match: false, uncertain: true };
-  const markers = [...note.matchAll(operationMarker)];
-  let uncertain = !markers.length || note.slice(0, markers[0]?.index).trim().length > 0;
+  // Fold whitespace once so every later pattern sees single spaces.
+  const text = note.replace(/\s+/gu, ' ');
+  const markers = [...text.matchAll(operationMarker)];
+  let uncertain = !markers.length || text.slice(0, markers[0]?.index).trim().length > 0;
   for (const [index, marker] of markers.entries()) {
     const previous = markers[index - 1];
-    const before = note.slice(previous ? previous.index + previous[0].length : 0, marker.index);
+    const before = text.slice(previous ? previous.index + previous[0].length : 0, marker.index);
     if (previous ? !operationSeparator.test(before) : before.trim()) {
       uncertain = true;
       continue;
     }
     const operation = operations.get(marker[0].toLowerCase());
-    const clause = note
+    const clause = text
       .slice(marker.index + marker[0].length, markers[index + 1]?.index)
       .trim()
       .replace(/(?:\s*[,;]|\s+(?:ja|sekä|och(?:\s+även)?))$/iu, '')
       .trim();
-    const wholeChapter = chapterOnly.exec(clause)?.[1];
-    if (wholeChapter) {
-      if (normalizeIdentifier(wholeChapter) === address.chapter) operationsAtSection.add(operation);
-      continue;
-    }
     let chapter: string | undefined;
     const pending: { chapter: string | undefined; start: string; end: string }[] = [];
-    for (const entry of clause.split(separator)) {
+    for (const listed of clause.split(separator)) {
+      // A temporary change is still a change to the section it names.
+      const entry = listed.replace(temporary, '');
+      const wholeChapter = chapterOnly.exec(entry)?.[1];
+      if (wholeChapter) {
+        // Pending numbers without a § marker before a whole chapter have no established reading.
+        if (pending.length) uncertain = true;
+        pending.length = 0;
+        chapter = undefined;
+        if (normalizeIdentifier(wholeChapter) === address.chapter)
+          operationsAtSection.add(operation);
+        continue;
+      }
       const groups = sectionRef.exec(entry)?.groups;
       if (!groups?.start) {
         uncertain = true;
@@ -87,10 +105,11 @@ export function editorialScope(note: string | undefined, address: Address) {
       if (!groups.marker) continue;
       for (const range of pending) {
         if (!contains(range.start, range.end, address.section)) continue;
-        if (address.chapter === range.chapter) {
+        const rangeChapter = range.chapter ?? sectionChapter;
+        if (address.chapter === rangeChapter) {
           // A note naming a subpart can establish a section match without classifying the whole section.
           operationsAtSection.add(groups.subpart ? undefined : operation);
-        } else if (!range.chapter) {
+        } else if (!rangeChapter) {
           uncertain = true;
         }
       }

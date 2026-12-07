@@ -5,7 +5,8 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/filaw-lookup-citation.tool.js';
@@ -15,7 +16,9 @@ import {
   parseStatuteCitation,
 } from '@/services/finlex/citation-grammar.js';
 import { resolveStatute } from '@/services/finlex/identity.js';
+import { documentPath } from '@/services/finlex/routes.js';
 import { expression as document, stubFinlex } from './document-fixtures.js';
+import { expectLinearScan } from './scan-timing.js';
 
 const base = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const statuteRoot = '/akn/fi/act/statute-consolidated';
@@ -374,8 +377,139 @@ describe('Finlex reference and citation contracts', () => {
     ['KHO 1.10.1946/2489', 'KHO', 'summary_archive', '1946', '2489'],
     ['TT 2025:1', 'TT', 'decision', '2025', '1'],
     ['MAO:1/2025', 'MAO', 'decision', '2025', '1'],
+    ['KHO 7.4.2021/H1157', 'KHO', 'summary_archive', '2021', 'H1157'],
+    ['MAO:H244/2021', 'MAO', 'decision', '2021', 'H244'],
+    ['MAO:H19/2021', 'MAO', 'decision', '2021', 'H19'],
+    ['MAO:19/21', 'MAO', 'decision', '2021', '19'],
+    ['MAO:8/20', 'MAO', 'decision', '2020', '8'],
+    ['MAO:3/00', 'MAO', 'decision', '2000', '3'],
   ])('parses the published decision number %s', (citation, court, type, year, number) => {
     expect(parseDecisionCitation(citation)).toEqual({ court, type, year, number });
+  });
+
+  // A two-digit Market Court year is read against today's date, so each row sets the virtual clock
+  // and restores it, keeping time monotonic for the shared pacer.
+  it.each([
+    ['2026-12-07T12:00:00Z', 'MAO:12/99', '1999'],
+    ['2026-12-07T12:00:00Z', 'MAO:5/26', '2026'],
+    ['2026-12-31T21:00:00Z', 'MAO:5/27', undefined],
+    ['2027-01-01T12:00:00Z', 'MAO:5/27', '2027'],
+    ['2026-12-07T12:00:00Z', 'MAO:1/78', undefined],
+    ['2078-06-01T12:00:00Z', 'MAO:1/78', '2078'],
+    ['2026-12-07T12:00:00Z', 'MAO:1/79', '1979'],
+    ['2079-06-01T12:00:00Z', 'MAO:1/79', undefined],
+  ])('on %s reads the two-digit year of %s as %s', (now, citation, year) => {
+    const current = Date.now();
+    vi.setSystemTime(new Date(now));
+    try {
+      expect(parseDecisionCitation(citation)?.year).toBe(year);
+    } finally {
+      vi.setSystemTime(current);
+    }
+  });
+
+  it.each([
+    'MAO:H/2021',
+    'MAO:HH244/2021',
+    'MAO:244H/2021',
+    'MAO:A-1/2021',
+    'MAO:H244/0000',
+    'MAO:1/202',
+    'KHO 7.4.2021/HH1157',
+    'KHO 7.4.2021/H',
+    'KKO:H16/2024',
+    'TT H1/2025',
+    'ECLI:FI:KHO:2021:H1157',
+  ])('refuses the malformed or unpublished decision number %s', (citation) => {
+    expect(parseDecisionCitation(citation)).toBeUndefined();
+  });
+
+  it('keeps legacy court numbers and refuses letter numbers on statute and proposal routes', () => {
+    for (const path of [
+      '/akn/fi/judgment/market-court-decision/2021/19/fin@',
+      '/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/swe@',
+      '/akn/fi/judgment/supreme-court-precedent/1975/I-1/fin@',
+    ]) {
+      expect(documentPath(path)).toBe(path);
+    }
+    for (const number of ['h244', 'HH244', 'H', '244H', 'H244a', 'H-II244', 'AB-1', 'H 244']) {
+      expect(documentPath(`/akn/fi/judgment/market-court-decision/2021/${number}/fin@`)).toBe(
+        undefined,
+      );
+    }
+    for (const path of [
+      '/akn/fi/act/statute/2021/H244/fin@',
+      '/akn/fi/act/statute-consolidated/2021/H244/fin@latest',
+      '/akn/fi/doc/government-proposal/2021/H244/fin@',
+      '/akn/fi/act/statute/2021/A-1/fin@',
+    ]) {
+      expect(documentPath(path)).toBeUndefined();
+    }
+  });
+
+  it('accepts letter-prefixed court numbers exactly as Finlex lists them', () => {
+    for (const path of [
+      '/akn/fi/judgment/market-court-decision/2021/H19/fin@',
+      '/akn/fi/judgment/market-court-decision/2021/H244/fin@',
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@',
+      '/akn/fi/doc/supreme-administrative-court-other-decision/2021/H1696/swe@',
+    ]) {
+      expect(documentPath(path)).toBe(path);
+      expect(documentPath(base + path)).toBe(path);
+    }
+  });
+
+  it('resolves letter-series and two-digit-year court numbers without altering the number', async () => {
+    const selections = [
+      ['MAO:H244/2021', 'market-court-decision/2021/H244'],
+      ['KHO 7.4.2021/H1157', 'supreme-administrative-court-decision-summary/2021/H1157'],
+      ['MAO:19/21', 'market-court-decision/2021/19'],
+      ['MAO:8/20', 'market-court-decision/2020/8'],
+    ] as const;
+    const missing = `${base}/akn/fi/doc/market-court-decision/2021/H999999/fin@`;
+    const http = createFetchMock([
+      ...selections.map(([citation, route]) => ({
+        match: `${base}/akn/fi/doc/${route}/fin@`,
+        respond: new Response(
+          document(
+            `/akn/fi/judgment/${route}/fin@`,
+            `<header><docNumber>${citation}</docNumber></header>`,
+          ),
+        ),
+      })),
+      { match: missing, respond: new Response(null, { status: 404 }) },
+    ]);
+    http.install();
+    try {
+      const run = await runToolContract(lookupCitationTool, {
+        citations: [
+          ...selections.map(([citation]) => citation),
+          'MAO:H999999/2021',
+          'MAO:H/2021',
+          'MAO:HH244/2021',
+        ],
+      });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        results: [
+          ...selections.map(([citation, route]) => ({
+            citation,
+            status: 'found',
+            type: 'decision',
+            number: citation,
+            uri: `/akn/fi/judgment/${route}/fin@`,
+          })),
+          { citation: 'MAO:H999999/2021', status: 'not_found', stage: 'lookup' },
+          { citation: 'MAO:H/2021', status: 'not_found', stage: 'parse' },
+          { citation: 'MAO:HH244/2021', status: 'not_found', stage: 'parse' },
+        ],
+      });
+      expect(http.calls.map(({ request }) => request.url).sort()).toEqual(
+        [...selections.map(([, route]) => `${base}/akn/fi/doc/${route}/fin@`), missing].sort(),
+      );
+    } finally {
+      http.restore();
+    }
   });
 
   it('routes written archive and newer court citations to the published collection', async () => {
@@ -420,6 +554,17 @@ describe('Finlex reference and citation contracts', () => {
       expect(data.numbering.map(({ example }) => example)).toEqual(
         expect.arrayContaining(['HD:2024:12', 'HFD:2024:100', 'RP 158/2025 rd']),
       );
+      const decisionForms = [
+        'KHO 1.10.1946/2489',
+        'KHO 7.4.2021/H1157',
+        'MAO:H244/2021',
+        'MAO:19/21',
+      ];
+      const numberingText = JSON.stringify(data.numbering);
+      for (const form of decisionForms) {
+        expect(numberingText).toContain(form);
+        expect(parseDecisionCitation(form)).toBeDefined();
+      }
       expect(data.collections).toContainEqual({
         selector: 'summary_archive',
         family: 'doc',
@@ -632,4 +777,25 @@ describe('Finlex reference and citation contracts', () => {
     });
     expect(JSON.stringify(empty.content)).toContain('citations');
   });
+});
+
+describe('decision identifier scan timing', () => {
+  const route = '/akn/fi/judgment/market-court-decision/2021/';
+  const structured = (number: string) =>
+    getDecisionTool.input.safeParse({ decisions: [{ court: 'MAO', year: 2021, number }] });
+  it.each<[string, (size: number) => string, (text: string) => unknown]>([
+    ['a URI letter number', (n) => `${route}H${'1'.repeat(n)}x/fin@`, documentPath],
+    ['URI repeated letters', (n) => `${route}${'H'.repeat(n)}1/fin@`, documentPath],
+    ['URI repeated series', (n) => `${route}${'I-'.repeat(n / 2)}1/fin@`, documentPath],
+    ['a URI long line', (n) => `${route}H${'§1 x'.repeat(n / 4)}\ny/fin@`, documentPath],
+    ['URI line breaks', (n) => `${route}H1${'  \r\n'.repeat(n / 4)}/fin@`, documentPath],
+    ['a structured letter number', (n) => `H${'1'.repeat(n)}x`, structured],
+    ['structured repeated letters', (n) => `${'H'.repeat(n)}1`, structured],
+    ['a Market Court number', (n) => `MAO:H${'1'.repeat(n)}/202`, parseDecisionCitation],
+    ['a Market Court year', (n) => `MAO:1/${'2'.repeat(n)}`, parseDecisionCitation],
+    ['Market Court repeated letters', (n) => `MAO:${'H'.repeat(n)}1/2021`, parseDecisionCitation],
+    ['a KHO archive number', (n) => `KHO 7.4.2021/H${'1'.repeat(n)}x`, parseDecisionCitation],
+    ['a citation long line', (n) => `MAO:H${'§1 x'.repeat(n / 4)}\ny`, parseDecisionCitation],
+    ['citation line breaks', (n) => `MAO:1${'  \r\n'.repeat(n / 4)}/21`, parseDecisionCitation],
+  ])('scans %s in linear time', (_, make, scan) => expectLinearScan(make, scan), 0);
 });

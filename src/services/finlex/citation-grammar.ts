@@ -30,7 +30,11 @@ const courtPrefix = new RegExp(
 const proposalPrefix = /^(?:HE|RP)(?=\s|$)/iu;
 const yearFirst =
   /^(?!0000)(\d{4})(?:\s*[:-]\s*|\s+)(?:(?:([A-Z](?:\s*-\s*I{1,3})?|I{1,3})(?:\s*-\s*|\s+)))?(\d+)$/u;
-const archiveIdentifier = /^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/(\d+)$/u;
+const archiveIdentifier =
+  /^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/([A-Z]?\d+)$/u;
+const marketCourtNumber = /^([A-Z]?\d+)\/(?:(?!0000)(\d{4})|(\d{2}))$/u;
+/** First year of the Market Court collection, which bounds its two-digit published years. */
+const marketCourtStartYear = 1979;
 /** Shared regex source for a positive chapter or section identifier with an optional suffix. */
 export const provisionIdentifier = String.raw`[1-9]\d*(?:\s*[a-z])?`;
 
@@ -83,6 +87,15 @@ export function isDecisionCitation(input: string): boolean {
   return /^ECLI(?=[:\s]|$)/iu.test(input) || courtPrefix.test(input);
 }
 
+/** Expand a two-digit Market Court year (`MAO:19/21`) to the one collection year ending in it. */
+function marketCourtYear(digits: string): string | undefined {
+  const current = new Date().getUTCFullYear();
+  const years = [1900, 2000]
+    .map((century) => century + Number(digits))
+    .filter((year) => year >= marketCourtStartYear && year <= current);
+  return years.length === 1 ? String(years[0]) : undefined;
+}
+
 /** Parse published decision numbers and numeric ECLIs into court-specific collection identities. */
 export function parseDecisionCitation(input: string):
   | {
@@ -109,10 +122,14 @@ export function parseDecisionCitation(input: string):
     if (archive?.[1] && archive[2])
       return { court, type: 'summary_archive', year: archive[1], number: archive[2] };
   }
-  if (court === 'KKO' || court === 'MAO') {
+  if (court === 'MAO') {
+    const [, number, year, shortYear] = marketCourtNumber.exec(identifier) ?? [];
+    const published = year ?? (shortYear && marketCourtYear(shortYear));
+    if (number && published) return { court, type: 'decision', year: published, number };
+  }
+  if (court === 'KKO') {
     const id = parseNumberYear(identifier);
-    if (id && !id.number.includes('-'))
-      return { court, type: court === 'KKO' ? 'other_decision' : 'decision', ...id };
+    if (id && !id.number.includes('-')) return { court, type: 'other_decision', ...id };
   }
   const match = yearFirst.exec(identifier);
   if (!match?.[1] || !match[3]) return;

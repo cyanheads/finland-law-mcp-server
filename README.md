@@ -96,6 +96,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 ### `filaw_get_provision` <sub>tool</sub>
 
 - Processes the first ten `provisions` from one statute, written (`7 luku 3 § 2 mom.`, `21:1`, `3 a §`) or as `{ chapter, section, subsection, item }`. Statute, collection, and date selection work as in `filaw_get_statute`. An unparseable address returns `invalid_provision_address` on its own row.
+- A subsection's number is its printed number, its `eId` number, or its position when no omission (`– – –`) comes before it. An amending act prints a changed subsection after an omission without a number, so it has no `(n)` label, a numeric subsection address returns `not_found` with guidance to read the whole section, and an item inside it is addressed without a subsection.
 - For a dated `found` row, read `in_force_wording`. A differing source text appears in `snapshot_wording`. For `not_yet_in_force`, the adopted wording commences after the requested date. Check `predecessor` to learn whether earlier wording was established, absent, or unresolved. An established predecessor supplies `in_force_wording`. Other outcomes include `repealed`, `not_found`, `ambiguous`, and `unresolved`. An unresolved provision carries any `proven_wording` and a typed `reason` per path.
 - `evidence` names the controlling act and its recorded commencement and end dates for each contributing path. Read `evidence[].commencement_label` in the top-level `commencement_blocks` table when present. Exact reads can return distinct wordings at the same address in `snapshot_variants`; dated reads use commencement evidence and report any pending alternatives.
 
@@ -107,12 +108,13 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 - `limit` defaults to 25 and is clamped to 100; continue with `next_offset` as `offset`; `total` counts the matching acts
 - Rows carry commencement and end dates, Finlex's editorial note, published commencement and transitional text, the served consolidation label, and preparatory-work references (HE, committee report, parliamentary response)
 - Set `provision` to a section such as `7:3` to find acts whose Finnish or Swedish editorial note identifies that section. A matched row can include its `change`. Check `unscoped_rows` for acts whose notes leave a possible match unresolved. The count applies across the filtered result, including empty pages.
+- A note that names a section without its chapter (`muutt. 58 §:ää`) counts for the chapter that holds that section number in the current text. When the number appears in more than one chapter, the row stays in `unscoped_rows`.
 
 ---
 
 ### `filaw_get_decision` <sub>tool</sub>
 
-- Processes the first ten `decisions`, as exact Finlex URIs returned by search, published citations such as `KHO:1985-A-II-80`, `KKO 16/2024`, `TT 2025:1`, and `MAO:1/2025`, numeric KKO/KHO ECLIs, or `{ court, type, year, number }`. A URI selects its expression language. Other selectors use `language` (`fin` or `swe`).
+- Processes the first ten `decisions`, as exact Finlex URIs returned by search, published citations such as `KHO:1985-A-II-80`, `KHO 7.4.2021/H1157`, `KKO 16/2024`, `TT 2025:1`, `MAO:1/2025`, `MAO:H244/2021`, and `MAO:19/21`, numeric KKO/KHO ECLIs, or `{ court, type, year, number }`. A URI selects its expression language. Other selectors use `language` (`fin` or `swe`).
 - Omit `sections` for the whole published body, or pick from `introduction`, `background`, `arguments`, `motivation`, and `decision`; requested sections the record lacks are listed in `missing_sections`
 - A cited provision with a known statute, complete addresses, and decision date can include a ready-to-call `provision_input`. Its `asof` is the decision date. A citation pointing to an act from a later year retains its source reference without a dated selector. Check which law the court applied to the underlying events.
 - Results carry the headnote, `cited_provisions` with Finlex links where resolvable, and a `notice` when a pre-1980 KKO record has only a heading or short summary. A `not_found` row gives `stage` (`parse` or `lookup`) and `guidance`, with `unsupported_decision_type` where applicable.

@@ -271,6 +271,129 @@ describe('Decision reads', () => {
     expect(http.calls).toHaveLength(4);
   });
 
+  it('lists, continues, and reads letter-series decisions without altering their numbers', async () => {
+    const slug = 'supreme-administrative-court-decision-summary';
+    const archive = `/akn/fi/judgment/${slug}/2021`;
+    const market = '/akn/fi/judgment/market-court-decision/2021';
+    const record = (uri: string, number: string) =>
+      expression(uri, `<header><docNumber>${number}</docNumber></header>`);
+    const rows = [
+      [`${archive}/370/fin@`, 'KHO 2.3.2021/370'],
+      [`${archive}/H125/fin@`, 'KHO 9.2.2021/H125'],
+      [`${archive}/H814/fin@`, 'KHO 4.6.2021/H814'],
+    ] as const;
+    const after = [`${archive}/H1124/fin@`, 'KHO 1.7.2021/H1124'] as const;
+    const reads = [
+      [`${market}/H244/fin@`, 'MAO:H244/2021'],
+      [`${archive}/H1157/fin@`, 'KHO 7.4.2021/H1157'],
+      [
+        '/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@',
+        'KHO 21.5.2021/H1696',
+      ],
+      [`${market}/19/fin@`, 'MAO:19/21'],
+      [`${market}/H19/fin@`, 'MAO:H19/2021'],
+    ] as const;
+    const missing = `${base}/akn/fi/doc/market-court-decision/2021/H999999/fin@`;
+    const query = 'limit=3&langAndVersion=fin%40&sortBy=number&startYear=2021&endYear=2021';
+    const collection = `${base}/akn/fi/doc/${slug}`;
+    const continued = `${query}&lastSeen=${encodeURIComponent(rows[2][0])}`;
+    const transport = (uri: string) => base + uri.replace('/judgment/', '/doc/');
+    http.route(
+      {
+        match: `${collection}/list?${query}`,
+        respond: Response.json(rows.map(([uri]) => ({ akn_uri: base + uri }))),
+      },
+      {
+        match: `${collection}?${query}`,
+        respond: page(record(...rows[2]), record(...rows[0]), record(...rows[1])),
+      },
+      { match: `${collection}/list?${continued}`, respond: Response.json([{ akn_uri: after[0] }]) },
+      { match: `${collection}?${continued}`, respond: page(record(...after)) },
+      ...reads.map(([uri, number]) => ({
+        match: transport(uri),
+        respond: new Response(record(uri, number)),
+      })),
+      { match: missing, respond: new Response(null, { status: 404 }) },
+    );
+    const args = {
+      court: 'KHO',
+      type: 'summary_archive',
+      start_year: 2021,
+      end_year: 2021,
+      limit: 3,
+    } as const;
+    const search = await runToolContract(searchDecisionsTool, args);
+    expectTextParity(search);
+    const { items, next_cursor } = searchDecisionsTool.output.parse(search.structuredContent);
+    expect(items.map(({ uri, number }) => [uri, number])).toEqual(rows);
+    expect(next_cursor).toEqual(expect.any(String));
+    const continuation = await runToolContract(searchDecisionsTool, {
+      ...args,
+      cursor: next_cursor,
+    });
+    expectTextParity(continuation);
+    const second = searchDecisionsTool.output.parse(continuation.structuredContent);
+    expect(second.items.map(({ uri, number }) => [uri, number])).toEqual([after]);
+    expect(second.next_cursor).toBeUndefined();
+    const listed = items[1];
+    if (!listed) throw new Error('Expected a listed letter-series decision');
+
+    const read = await runToolContract(getDecisionTool, {
+      decisions: [
+        listed.uri,
+        listed.number,
+        'MAO:H244/2021',
+        `${base}${market}/H244/fin@`,
+        'KHO 7.4.2021/H1157',
+        `${base}${reads[2][0]}`,
+        'MAO:19/21',
+        'MAO:H19/2021',
+        'MAO:H999999/2021',
+      ],
+    });
+    expectTextParity(read);
+    const found = (uri: string, number: string, collection: string) => ({
+      status: 'found',
+      uri,
+      number,
+      collection,
+    });
+    expect(read.structuredContent).toMatchObject({
+      decisions: [
+        found(...rows[1], 'summary_archive'),
+        found(...rows[1], 'summary_archive'),
+        found(...reads[0], 'decision'),
+        found(...reads[0], 'decision'),
+        found(...reads[1], 'summary_archive'),
+        found(...reads[2], 'other_decision'),
+        found(...reads[3], 'decision'),
+        found(...reads[4], 'decision'),
+        { status: 'not_found', stage: 'lookup' },
+      ],
+    });
+    const requested = new Set(http.calls.slice(4).map(({ request }) => request.url));
+    expect(requested).toEqual(new Set([...reads.map(([uri]) => transport(uri)), missing]));
+
+    const calls = http.calls.length;
+    const malformed = await runToolContract(getDecisionTool, {
+      decisions: ['MAO:H/2021', 'MAO:HH244/2021', `${base}${market}/h244/fin@`],
+    });
+    expectTextParity(malformed);
+    expect(malformed.structuredContent).toMatchObject({
+      decisions: Array.from({ length: 3 }, () => ({ status: 'not_found', stage: 'parse' })),
+    });
+    // The structured selector keeps its released `number` pattern; letter numbers read by URI or citation.
+    for (const number of ['h244', 'H244']) {
+      const structured = await runToolContract(getDecisionTool, {
+        decisions: [{ court: 'MAO', year: 2021, number }],
+      });
+      expect(structured.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+    }
+    expect(http.calls).toHaveLength(calls);
+  });
+
   it.each([
     ['TT', 'labour-court-decision', 'TT 2025:1'],
     ['MAO', 'market-court-decision', 'MAO:1/2025'],
@@ -684,6 +807,27 @@ describe('Government proposal reads', () => {
         ],
       },
     });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('renders an omission between two parts of a bill section as its own line', async () => {
+    const uri = `${proposalRoot}/2025/201/fin@`;
+    const body =
+      '<mainBody><hcontainer name="bills"><heading>Lakiehdotukset</heading><hcontainer name="bill"><num>1</num><heading>Laki työsopimuslain muuttamisesta</heading><section><num>4 §</num><heading>Selvitys</heading><subsection><content><p>Ensimmäinen osa.</p></content></subsection><hcontainer name="omission"/><subsection><content><p>Toinen osa.</p></content></subsection></section></hcontainer></hcontainer></mainBody>';
+    http.route({ match: base + uri, respond: new Response(expression(uri, body)) });
+    const run = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 201/2025',
+      part: 'Selvitys',
+    });
+    expectTextParity(run);
+    expect(run.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        selector: 'heading-3',
+        text: '4 §\n\nSelvitys\n\n(1) Ensimmäinen osa.\n\n– – –\n\nToinen osa.',
+      },
+    });
+    expect(JSON.stringify(run.content)).toContain('– – –');
     expect(http.calls).toHaveLength(1);
   });
 

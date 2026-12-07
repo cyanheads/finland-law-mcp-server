@@ -284,7 +284,8 @@ export function amendmentRows(doc: Element) {
       uri: actUri,
       starts: [],
       ends: [],
-      note: plain(first(node, 'noteEditorial')) || undefined,
+      // `inForce` can hold an empty noteEditorial ahead of the reference's own note.
+      note: plain(children(node, 'noteEditorial')[0]) || undefined,
       block: block && markdown(block, uri),
       scoped: Boolean(block && hasScopedCommencement(block)),
       scoped_dates: block && scopedDates(block),

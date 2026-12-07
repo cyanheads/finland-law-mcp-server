@@ -139,11 +139,31 @@ function literalMarkdown(text: string): string {
     .replace(/&(?=(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z\d]*);)/gu, '\\&');
 }
 
-/** Render the source position of an implicitly numbered subsection. */
+/** A marker where an amending act leaves out unchanged parts of a provision. */
+export function isOmission(node: Element): boolean {
+  return node.localName === 'hcontainer' && attr(node, 'name') === 'omission';
+}
+
+/**
+ * A subsection's number: its printed `<num>`, else the number in its `eId`, else its position
+ * when no omission precedes it in its section. Amending acts print a changed subsection after an
+ * omission with neither, so its number is unknown.
+ */
+export function subsectionNumber(node: Element): number | undefined {
+  const printed = /^\(?(\d+)(?=[\s).]|$)/u.exec(plain(children(node, 'num')[0]))?.[1];
+  const identified = /(?:^|__)subsec_(\d+)(?:v\d{8})?$/u.exec(attr(node, 'eId') ?? '')?.[1];
+  const stated = printed ?? identified;
+  if (stated) return Number(stated);
+  const siblings = children(node.parentElement ?? undefined);
+  const preceding = siblings.slice(0, siblings.indexOf(node));
+  if (preceding.some(isOmission)) return undefined;
+  return preceding.filter((sibling) => sibling.localName === 'subsection').length + 1;
+}
+
+/** Label an implicitly numbered subsection with its number when the source establishes it. */
 export function subsectionMarker(node: Element): string {
-  const parent = node.parentElement;
-  const position = parent ? children(parent, 'subsection').indexOf(node) + 1 : 0;
-  return position && !children(node, 'num').length ? `(${position}) ` : '';
+  const number = children(node, 'num').length ? undefined : subsectionNumber(node);
+  return number === undefined ? '' : `(${number}) `;
 }
 
 /** Preserve mixed-content order, numbered structures, emphasis and source references. */
@@ -159,6 +179,7 @@ export function markdown(
         ? literalMarkdown((current.nodeValue ?? '').replace(/[\t\n\r ]+/gu, ' '))
         : '';
     if (omit?.(current)) return '';
+    if (isOmission(current)) return '\n\n– – –\n\n';
     const tag = current.localName;
     const content = Array.from(current.childNodes, render).join('');
     const inner = content.trim();

@@ -5,7 +5,9 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
+import { editorialScope } from '@/services/finlex/editorial-scope.js';
 import { base, expectTextParity, expression, stubFinlex } from './document-fixtures.js';
+import { expectLinearScan } from './scan-timing.js';
 
 let http: ReturnType<typeof stubFinlex> | undefined;
 afterEach(() => {
@@ -255,6 +257,319 @@ it.each(['fin', 'swe'] as const)(
       expect(JSON.stringify(run.content)).toContain(reason);
     }
   },
+);
+
+it('keeps chapterless notes uncertain when a chapter is supplied for an unchaptered statute', async () => {
+  const { statute } = catalogFixture(
+    214,
+    new Map([
+      [10, 'muutt. 1 §:ää'],
+      [11, 'lis. 1–2 §'],
+    ]),
+  );
+  const run = await runToolContract(filawListAmendments, { statute, provision: '3:1' });
+  expectTextParity(run);
+  expect(run.structuredContent).toMatchObject({ rows: [], total: 0, unscoped_rows: 3 });
+});
+
+/** Amendment rows as `act`, Finnish note, Swedish note, and whether `inForce` holds an empty note. */
+type NoteRow = readonly [
+  act: string,
+  fin: string | undefined,
+  swe: string | undefined,
+  nested?: true,
+];
+
+/** Serve a chaptered consolidated statute whose sections are given as `chapter:section`. */
+function chapteredFixture(
+  statute: string,
+  language: 'fin' | 'swe',
+  sections: readonly string[],
+  rows: readonly NoteRow[],
+) {
+  const [number, year] = statute.split('/');
+  const work = `/akn/fi/act/statute-consolidated/${year}/${number}`;
+  const latest = `${work}/${language}@20260001`;
+  const chapters = Map.groupBy(sections, (address) => address.split(':')[0] ?? '');
+  const body = [...chapters]
+    .map(
+      ([chapter, addresses]) =>
+        `<chapter eId="chp_${chapter}">${addresses
+          .map((address) => {
+            const section = address.split(':')[1] ?? '';
+            return `<section eId="chp_${chapter}__sec_${section}"><num>${section.replace(/(\d)([a-z])$/u, '$1 $2')} §</num></section>`;
+          })
+          .join('')}</chapter>`,
+    )
+    .join('');
+  const amendedBy = rows
+    .map(([act, fin, swe, nested]) => {
+      const [actNumber, actYear] = act.split('/');
+      const note = language === 'fin' ? fin : swe;
+      return `<finlex:statuteReference>
+      <finlex:ref href="/akn/fi/act/statute/${actYear}/${actNumber}">${act}</finlex:ref>
+      <finlex:inForce><finlex:dateEntryIntoForce date="${actYear}-01-01"/>${nested ? '<finlex:noteEditorial/>' : ''}</finlex:inForce>
+      ${note ? `<finlex:noteEditorial>${note}</finlex:noteEditorial>` : ''}
+    </finlex:statuteReference>`;
+    })
+    .join('');
+  http = stubFinlex([
+    {
+      match: `${base}${work}/${language}@latest`,
+      respond: () =>
+        new Response(
+          expression(latest, `<body>${body}</body>`, {
+            meta: `<proprietary xmlns:finlex="http://data.finlex.fi/schema/finlex"><finlex:amendedBy>${amendedBy}</finlex:amendedBy></proprietary>`,
+          }),
+        ),
+    },
+    {
+      match: /\/statute-consolidated\/list\?/,
+      respond: () => Response.json([{ akn_uri: latest }]),
+    },
+  ]);
+}
+
+async function expectProvisionMatches(
+  statute: string,
+  language: 'fin' | 'swe',
+  cases: readonly (readonly [string, readonly (readonly [string, string | undefined])[], number])[],
+) {
+  for (const [provision, expected, unscoped] of cases) {
+    const run = await runToolContract(filawListAmendments, { statute, provision, language });
+    expectTextParity(run);
+    const data = filawListAmendments.output.parse(run.structuredContent);
+    expect(
+      data.rows?.map(({ act, change }) => [act, change]),
+      provision,
+    ).toEqual(expected);
+    expect(data, provision).toMatchObject({ total: expected.length, unscoped_rows: unscoped });
+  }
+}
+
+it.each(['fin', 'swe'] as const)(
+  'resolves %s chapterless notes through the chapter holding a continuously numbered section',
+  async (language) => {
+    chapteredFixture(
+      '434/2003',
+      language,
+      [
+        '1:2',
+        '1:3a',
+        '1:4',
+        '1:5',
+        '2:7',
+        '3:12',
+        '5:23a',
+        '6:40',
+        '6:42',
+        '7:45',
+        '7:47',
+        '7:49',
+        '7a:49b',
+        '7a:49d',
+        '7a:49f',
+        '8a:53a',
+        '8b:53e',
+        '9:58',
+        '10:62',
+        '10:62a',
+        '10:62b',
+        '11:66',
+      ],
+      [
+        ['893/2015', 'muutt. 49 b, 49 d ja 49 f §', 'ändrar 49 b, 49 d och 49 f §'],
+        ['854/2020', 'muutt. 12, 40, 49 ja 66 §:ää', 'ändrar 12, 40, 49 och 66 § delvis'],
+        ['809/2019', 'muutt. 47 §:ää; lis. 3 a §', 'ändrar 47 § delvis; fogas till 3 a §'],
+        [
+          '432/2019',
+          'muutt. 5 ja 62 §:ää; lis. 62 a ja 62 b §',
+          'ändrar 5 och 62 § delvis; fogas till 62 a och 62 b §',
+        ],
+        ['801/2015', 'muutt. 40 §', 'ändrar 40 §'],
+        ['637/2021', 'muutt. 2, 45, 58 §:ää', 'ändrar 2, 45, 58 § delvis'],
+        ['487/2023', 'lis. 8 b luku', 'fogas till 8 b kap.'],
+        ['581/2010', undefined, undefined],
+        ['1408/2009', 'muutt. 58 §', 'ändrar 58 §'],
+        ['541/2025', 'muutt. 58 §:ää', 'ändrar 58 § delvis'],
+        [
+          '368/2014',
+          'muutt. 4 §:ää ja 7 §, lis. 23 a § ja 8 a luku',
+          'ändrar 4 § och 7 §, fogas till 23 a § och 8 a kap.',
+        ],
+        ['331/2020', 'muutt. 42 §:ää', 'ändrar 42 § delvis'],
+      ],
+    );
+    const section58 = [
+      ['541/2025', 'amended'],
+      ['637/2021', 'amended'],
+      ['1408/2009', 'amended'],
+    ] as const;
+    await expectProvisionMatches('434/2003', language, [
+      ['58', section58, 1],
+      ['9:58', section58, 1],
+      ['5:58', [], 1],
+      ['53a', [['368/2014', 'added']], 1],
+      ['23a', [['368/2014', 'added']], 1],
+      ['62a', [['432/2019', 'added']], 1],
+      ['49d', [['893/2015', 'amended']], 1],
+      ['53e', [['487/2023', 'added']], 1],
+    ]);
+  },
+);
+
+it.each(['fin', 'swe'] as const)(
+  'reads %s temporary amendments and notes beside an empty in-force note',
+  async (language) => {
+    const temporary93 = ['muutt. väliaikaisesti 93 §:ää', 'ändrar temporärt 93 § delvis'] as const;
+    chapteredFixture(
+      '1535/1992',
+      language,
+      [
+        '1:9a',
+        '1:127f',
+        '1:127g',
+        '2:20',
+        '2:116b',
+        '3:58',
+        '4:69',
+        '5:93',
+        '5:95',
+        '6:106',
+        '6:125',
+      ],
+      [
+        ['426/2022', ...temporary93],
+        ['1479/2025', 'muutt. 93 §:ää', 'ändrar 93 § delvis'],
+        [
+          '1086/2014',
+          'muutt. 58, 64, 93, 101, 124 ja 125 §:ää sekä 106 §, lis. 58 b ja 126 a §',
+          'ändrar 58, 64, 93, 101, 124 och 125 § och även 106 §, fogas till 58 b och 126 a §',
+          true,
+        ],
+        ['468/2000', 'muutt. 93, 95 ja 105 a §:iä', 'ändrar 93, 95 och 105 a §:iä'],
+        ['1208/2009', 'muutt. 93 §:ää', 'ändrar 93 §'],
+        [
+          '1194/2023',
+          'muutt. 93, 125, 127 a ja 127 f §:ää sekä 106 §; lis. väliaikaisesti 9 a §',
+          'ändrar 93, 125, 127 a och 127 f § delvis och även 106 §; fogas till temporärt 9 a §',
+          true,
+        ],
+        ['1477/2025', ...temporary93],
+        ['76/2026', 'muutt. 93 §:ää', 'ändrar 93 § delvis'],
+        [
+          '873/2026',
+          'muutt. 69 §:ää sekä väliaikaisesti 93 §:ää sekä 127 f §',
+          'ändrar 69 § delvis och även temporärt 93 § delvis och även 127 f §',
+          true,
+        ],
+        ['1013/2022', 'lis. väliaikaisesti 127 g §', 'fogas till temporärt 127 g §'],
+        [
+          '229/1999',
+          'muutt. 20 §:ää, lis. 116 a-116 c §; sovelletaan ensimmäisen kerran vuodelta 1999 toimitettavassa verotuksessa',
+          'ändrar 20 §, fogas till 116 a-116 c §; tillämpas första gången år 1999 beskattning',
+        ],
+        [
+          '1024/1997',
+          'muutt. 77 §:ää; ks. voimaantulosäännös',
+          'ändrar 77 §; Se ikraftträdelsestadgande',
+        ],
+      ],
+    );
+    const unfiltered = await runToolContract(filawListAmendments, {
+      statute: '1535/1992',
+      language,
+      limit: 100,
+    });
+    expectTextParity(unfiltered);
+    const notes = new Map(
+      filawListAmendments.output
+        .parse(unfiltered.structuredContent)
+        .rows?.map(({ act, editorial_note }) => [act, editorial_note] as const),
+    );
+    expect(notes.get('873/2026')).toBe(
+      language === 'fin'
+        ? 'muutt. 69 §:ää sekä väliaikaisesti 93 §:ää sekä 127 f §'
+        : 'ändrar 69 § delvis och även temporärt 93 § delvis och även 127 f §',
+    );
+    expect(notes.get('1086/2014')).toMatch(/^(?:muutt\.|ändrar) 58, 64, 93/u);
+    expect(notes.get('1194/2023')).toMatch(/^(?:muutt\.|ändrar) 93, 125/u);
+    await expectProvisionMatches('1535/1992', language, [
+      [
+        '93',
+        [
+          ['873/2026', 'amended'],
+          ['76/2026', 'amended'],
+          ['1479/2025', 'amended'],
+          ['1477/2025', 'amended'],
+          ['1194/2023', 'amended'],
+          ['426/2022', 'amended'],
+          ['1086/2014', 'amended'],
+          ['1208/2009', 'amended'],
+          ['468/2000', 'amended'],
+        ],
+        2,
+      ],
+      ['69', [['873/2026', 'amended']], 2],
+      ['127g', [['1013/2022', 'added']], 2],
+      ['9a', [['1194/2023', 'added']], 2],
+      ['116b', [['229/1999', 'added']], 1],
+      ['4:93', [], 2],
+    ]);
+  },
+);
+
+it.each(['fin', 'swe'] as const)(
+  'keeps %s chapterless mentions uncertain when the section number is in two chapters',
+  async (language) => {
+    chapteredFixture(
+      '1501/1993',
+      language,
+      ['1:3', '1:3a', '14:149a', '14a:149a'],
+      [
+        ['1161/2004', 'muutt. 149 a §:ää', 'ändrar 149 a § delvis'],
+        ['515/2015', 'muutt. 3 ja 149 a §:ää', 'ändrar 3 och 149 a § delvis'],
+        [
+          '448/2024',
+          'kum. 14 a luku; muutt. 3 ja 216 § sekä 123, 131, 137 ja 173 §:ää; lis. 3 a § ja 14 luku',
+          'upphäv. 14 a kap.; ändrar 3 och 216 § och även 123, 131, 137 och 173 § delvis; fogas till 3 a § och 14 kap.',
+        ],
+      ],
+    );
+    await expectProvisionMatches('1501/1993', language, [
+      ['14:149a', [['448/2024', 'added']], 2],
+      ['14a:149a', [['448/2024', 'repealed']], 2],
+      [
+        '3',
+        [
+          ['448/2024', 'amended'],
+          ['515/2015', 'amended'],
+        ],
+        0,
+      ],
+      ['3a', [['448/2024', 'added']], 0],
+    ]);
+    const ambiguous = await runToolContract(filawListAmendments, {
+      statute: '1501/1993',
+      provision: '149 a §',
+      language,
+    });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.structuredContent).toMatchObject({
+      error: { data: { reason: 'ambiguous_amendment_provision' } },
+    });
+  },
+);
+
+it.each([
+  (size: number) => `muutt. 1 ${'§1 x'.repeat(size / 4)}\n§`,
+  (size: number) => `muutt. 1${'  \r\n'.repeat(size / 4)}§`,
+  (size: number) => `ändrar 1 a${'  　'.repeat(size / 3)}kap.`,
+])(
+  'editorial-note scoping stays linear in note length (case %#)',
+  (make) =>
+    expectLinearScan(make, (note) => editorialScope(note, { chapter: '9', section: '58' }, '9')),
+  0,
 );
 
 it('shares a completed multi-page version catalog across offsets and provision reads', async () => {

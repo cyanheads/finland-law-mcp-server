@@ -778,3 +778,237 @@ describe('Finlex statute contracts', () => {
     expect(http.calls).toHaveLength(callsBeforeInvalid);
   });
 });
+
+/**
+ * Amending acts print only the changed parts of a section. The shapes follow 412/2026 (eIds on
+ * every subsection with a known number) and 1408/2009 and 637/2021 (no eIds at all).
+ */
+describe('as-enacted subsection numbering', () => {
+  const amendingWork = '/akn/fi/act/statute/2026/412';
+  const olderWork = '/akn/fi/act/statute/2009/1408';
+  const omission = '<hcontainer name="omission"/>';
+  const headings = { fin: 'Otsikko', swe: 'Rubrik' } as const;
+  let http: ReturnType<typeof stubFinlex>;
+
+  afterEach(() => http.restore());
+
+  function moment(text: string, path?: string) {
+    return `<subsection${path ? ` eId="${path}"` : ''}><content><p>${text}</p></content></subsection>`;
+  }
+
+  function amendingAct(language: 'fin' | 'swe') {
+    const chapter = (number: number, sections: string) =>
+      `<chapter eId="chp_${number}"><num>${number} ${language === 'fin' ? 'luku' : 'kap.'}</num>${sections}</chapter>`;
+    const section = (chapterNumber: number, number: string, parts: string) =>
+      `<section eId="chp_${chapterNumber}__sec_${number.replace(' ', '')}"><num>${number} §</num><heading>${headings[language]}</heading>${parts}</section>`;
+    const path = (chapterNumber: number, number: string, subsection: number) =>
+      `chp_${chapterNumber}__sec_${number}__subsec_${subsection}`;
+    return `<body><hcontainer name="statuteProvisionsWrapper">${[
+      chapter(
+        1,
+        section(
+          1,
+          '3',
+          moment('Whole first.', path(1, '3', 1)) + moment('Whole second.', path(1, '3', 2)),
+        ) +
+          section(
+            1,
+            '3 a',
+            moment('Leading first.', path(1, '3a', 1)) + omission + moment('Later third.'),
+          ),
+      ),
+      chapter(
+        2,
+        section(
+          2,
+          '4',
+          `${omission}<subsection><intro><p>Intro.</p></intro>${omission}<paragraph><num>3)</num><content><p>Item three.</p></content></paragraph>${omission}</subsection>`,
+        ) +
+          section(
+            2,
+            '8',
+            ['First', 'Second']
+              .map(
+                (text) =>
+                  `${omission}<subsection><intro><p>${text} intro.</p></intro>${omission}<paragraph><num>3)</num><content><p>${text} item three.</p></content></paragraph></subsection>`,
+              )
+              .join(''),
+          ),
+      ),
+      chapter(5, section(5, '7', omission + moment('Middle second.') + omission)),
+      chapter(
+        6,
+        section(6, '1', omission + moment('Third.') + moment('Fourth.') + moment('Fifth.')) +
+          section(6, '6', moment('Kept first.', path(6, '6', 1)) + omission),
+      ),
+      chapter(7, section(7, '13', omission + moment('Fourth of thirteen.'))),
+    ].join('')}</hcontainer></body>`;
+  }
+
+  const olderAct = `<body><hcontainer name="statuteProvisionsWrapper">
+    <section><num>58 §</num><heading>Otsikko</heading>${moment('First whole.')}${moment('Second whole.')}${moment('Third whole.')}</section>
+    <section><num>45 §</num><heading>Otsikko</heading>${omission}<subsection><intro><p>Intro.</p></intro>${omission}<paragraph><num>2) </num><content><p>Item two.</p></content></paragraph>${omission}</subsection></section>
+    <section><num>60 §</num><heading>Otsikko</heading>${omission}${moment('Later unnumbered.')}</section>
+  </hcontainer></body>`;
+
+  function stubEnacted(work: string, body: (language: 'fin' | 'swe') => string) {
+    http = stubFinlex([
+      ...(['fin', 'swe'] as const).map((language) => ({
+        match: `${base}${work}/${language}@`,
+        respond: new Response(expression(`${work}/${language}@`, body(language))),
+      })),
+      { match: /\/statute\/list\?/, respond: Response.json([]) },
+    ]);
+  }
+
+  async function read(statute: string, provisions: string[], language: 'fin' | 'swe' = 'fin') {
+    const run = await runToolContract(filawGetProvision, {
+      statute,
+      collection: 'as_enacted',
+      language,
+      provisions,
+    });
+    expectTextParity(run);
+    return filawGetProvision.output.parse(run.structuredContent).provisions ?? [];
+  }
+
+  it('keeps positional numbers in a section printed whole without eIds', async () => {
+    stubEnacted(olderWork, () => olderAct);
+    const [whole, second, missing] = await read('1408/2009', [
+      '58 §',
+      '58 § 2 mom.',
+      '58 § 4 mom.',
+    ]);
+    expect(whole).toMatchObject({
+      status: 'found',
+      address: { section: '58' },
+      markdown: '58 §\n\nOtsikko\n\n(1) First whole.\n\n(2) Second whole.\n\n(3) Third whole.',
+    });
+    expect(second).toMatchObject({
+      status: 'found',
+      address: { section: '58', subsection: 2 },
+      markdown: '(2) Second whole.',
+    });
+    expect(missing).toMatchObject({
+      status: 'not_found',
+      guidance: expect.stringContaining('filaw_get_statute'),
+    });
+  });
+
+  it.each(['fin', 'swe'] as const)(
+    'resolves subsections numbered by their eIds in %s',
+    async (language) => {
+      stubEnacted(amendingWork, amendingAct);
+      const rows = await read(
+        '412/2026',
+        ['1:3', '1:3a 1 mom.', '6:6 1 mom.', '1:3 9 mom.'],
+        language,
+      );
+      expect(rows).toMatchObject([
+        {
+          status: 'found',
+          markdown: `3 §\n\n${headings[language]}\n\n(1) Whole first.\n\n(2) Whole second.`,
+        },
+        {
+          status: 'found',
+          address: { chapter: '1', section: '3a', subsection: 1 },
+          markdown: '(1) Leading first.',
+        },
+        {
+          status: 'found',
+          address: { chapter: '6', section: '6', subsection: 1 },
+          markdown: '(1) Kept first.',
+        },
+        { status: 'not_found', guidance: expect.stringContaining('filaw_get_statute') },
+      ]);
+    },
+  );
+
+  it.each(['fin', 'swe'] as const)(
+    'labels no subsection after an omission and shows each omission in %s',
+    async (language) => {
+      stubEnacted(amendingWork, amendingAct);
+      const heading = headings[language];
+      const rows = await read('412/2026', ['1:3a', '2:4', '5:7', '6:1', '6:6', '7:13'], language);
+      expect(rows.map(({ status, markdown }) => [status, markdown])).toEqual([
+        ['found', `3 a §\n\n${heading}\n\n(1) Leading first.\n\n– – –\n\nLater third.`],
+        ['found', `4 §\n\n${heading}\n\n– – –\n\nIntro.\n\n– – –\n\n3\\)\n\nItem three.\n\n– – –`],
+        ['found', `7 §\n\n${heading}\n\n– – –\n\nMiddle second.\n\n– – –`],
+        ['found', `1 §\n\n${heading}\n\n– – –\n\nThird.\n\nFourth.\n\nFifth.`],
+        ['found', `6 §\n\n${heading}\n\n(1) Kept first.\n\n– – –`],
+        ['found', `13 §\n\n${heading}\n\n– – –\n\nFourth of thirteen.`],
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      'fin',
+      ['6 luku 1 § 3 mom.', '2:4 3 kohta', '2:4 1 mom. 3 kohta', '2:4 5 kohta', '2:8 3 kohta'],
+    ],
+    [
+      'swe',
+      ['6 kap. 1 § 3 mom.', '2:4 3 punkt', '2:4 1 mom. 3 punkt', '2:4 5 punkt', '2:8 3 punkt'],
+    ],
+  ] as const)(
+    'reports a subsection number the %s text does not establish as not found',
+    async (language, [chapterForm, item, itemInSubsection, missingItem, repeatedItem]) => {
+      stubEnacted(amendingWork, amendingAct);
+      const unknown = [
+        '6:1 1 mom.',
+        chapterForm,
+        '1:3a 2 mom.',
+        '1:3a 3 mom.',
+        '5:7 2 mom.',
+        '6:6 2 mom.',
+      ];
+      const rows = await read(
+        '412/2026',
+        [...unknown, item, itemInSubsection, missingItem, repeatedItem],
+        language,
+      );
+      const partial = {
+        status: 'not_found',
+        guidance:
+          'This text prints only part of the section. Omitted parts show as – – –, and a subsection after an omission has no stated number. Request the section without a subsection or item to read every printed part.',
+      };
+      expect(rows.slice(0, unknown.length)).toEqual(
+        unknown.map((requested) => ({ ...partial, requested })),
+      );
+      const [found, inSubsection, absent, repeated] = rows.slice(unknown.length);
+      expect(found).toMatchObject({
+        status: 'found',
+        address: { chapter: '2', section: '4', item: 3 },
+        markdown: '3\\)\n\nItem three.',
+      });
+      expect(found?.address).not.toHaveProperty('subsection');
+      expect(inSubsection).toEqual({ ...partial, requested: itemInSubsection });
+      expect(absent).toEqual({ ...partial, requested: missingItem });
+      // The same item number in two unnumbered subsections leaves nothing to choose between.
+      const itemAddress = { chapter: '2', section: '8', item: 3 };
+      expect(repeated).toEqual({
+        ...partial,
+        status: 'ambiguous',
+        requested: repeatedItem,
+        candidates: [itemAddress, itemAddress],
+      });
+    },
+  );
+
+  it('applies the same rule to an older amending act without eIds', async () => {
+    stubEnacted(olderWork, () => olderAct);
+    const rows = await read('1408/2009', [
+      '45 § 2 kohta',
+      '45 § 1 mom. 2 kohta',
+      '60 §',
+      '60 § 1 mom.',
+    ]);
+    expect(rows[0]).toMatchObject({ status: 'found', address: { section: '45', item: 2 } });
+    expect(rows[0]?.address).not.toHaveProperty('subsection');
+    expect(rows.slice(1).map(({ status, markdown }) => [status, markdown])).toEqual([
+      ['not_found', undefined],
+      ['found', '60 §\n\nOtsikko\n\n– – –\n\nLater unnumbered.'],
+      ['not_found', undefined],
+    ]);
+  });
+});
