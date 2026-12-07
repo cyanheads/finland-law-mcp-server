@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-07
+
+The amendments provision filter resolves notes that omit the chapter, subsection numbers in amending acts come only from the source, and letter-prefixed H-series decisions list, resolve and read.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-03 · ⚠️ Breaking
 
 Trace the amendment history of Finnish provisions and resolve Finnish and Swedish citations.
