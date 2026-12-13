@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-13
+
+Statute reads enforce whole-act and section/subsection repeals, guard unproven repeated subsection IDs, expose enacting clauses and commencement label filters, validate KHO/HFD archive dates, flag citation mismatches, and stop caching page-sourced PDF stubs.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-07
 
 The amendments provision filter resolves notes that omit the chapter, subsection numbers in amending acts come only from the source, and letter-prefixed H-series decisions list, resolve and read.
