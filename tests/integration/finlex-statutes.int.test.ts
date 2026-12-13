@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
+import { first, markdown, parseDocuments } from '@/services/finlex/xml.js';
 import { base, expectTextParity, expression, stubFinlex } from './document-fixtures.js';
 
 const statute = '99/2001';
@@ -858,6 +859,8 @@ describe('as-enacted subsection numbering', () => {
         respond: new Response(expression(`${work}/${language}@`, body(language))),
       })),
       { match: /\/statute\/list\?/, respond: Response.json([]) },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+      { match: /\/main\.pdf$/, respond: new Response(null, { status: 404 }) },
     ]);
   }
 
@@ -883,16 +886,64 @@ describe('as-enacted subsection numbering', () => {
       status: 'found',
       address: { section: '58' },
       markdown: '58 §\n\nOtsikko\n\n(1) First whole.\n\n(2) Second whole.\n\n(3) Third whole.',
+      evidence: [expect.objectContaining({ path: 'body/hcontainer[1]/section[1]' })],
     });
     expect(second).toMatchObject({
       status: 'found',
       address: { section: '58', subsection: 2 },
       markdown: '(2) Second whole.',
+      evidence: [expect.objectContaining({ path: 'body/hcontainer[1]/section[1]/subsection[2]' })],
     });
     expect(missing).toMatchObject({
       status: 'not_found',
       guidance: expect.stringContaining('filaw_get_statute'),
     });
+  });
+
+  it('emits document-unique ancestor-anchored evidence paths for eId-less elements in 412/2026 and 1408/2009', async () => {
+    const distinctSiblingBody = (language: 'fin' | 'swe') =>
+      amendingAct(language).replace(
+        `<paragraph><num>3)</num><content><p>Second item three.</p></content></paragraph>`,
+        `<paragraph><num>3)</num><content><p>Second item three.</p></content></paragraph><paragraph><num>4)</num><content><p>Second item four.</p></content></paragraph>`,
+      );
+    stubEnacted(amendingWork, distinctSiblingBody);
+    const enacted412 = await read('412/2026', ['2:4', '2:4 3 kohta', '2:8 4 kohta']);
+    expect(enacted412[0]).toMatchObject({
+      status: 'found',
+      evidence: [expect.objectContaining({ path: 'chp_2__sec_4' })],
+    });
+    expect(enacted412[1]).toMatchObject({
+      status: 'found',
+      evidence: [expect.objectContaining({ path: 'chp_2__sec_4/subsection[1]/paragraph[1]' })],
+    });
+    expect(enacted412[2]).toMatchObject({
+      status: 'found',
+      evidence: [expect.objectContaining({ path: 'chp_2__sec_8/subsection[2]/paragraph[2]' })],
+    });
+    http.restore();
+
+    stubEnacted(olderWork, () => olderAct);
+    const [item45] = await read('1408/2009', ['45 § 2 kohta']);
+    expect(item45).toMatchObject({
+      status: 'found',
+      evidence: [
+        expect.objectContaining({
+          path: 'body/hcontainer[1]/section[2]/subsection[1]/paragraph[1]',
+        }),
+      ],
+    });
+    const stat = await runToolContract(filawGetStatute, {
+      statute: '1408/2009',
+      collection: 'as_enacted',
+      include_evidence: true,
+    });
+    expectTextParity(stat);
+    const parsed = filawGetStatute.output.parse(stat.structuredContent);
+    expect(parsed.sections?.map(({ path, evidence }) => [path, evidence?.[0]?.path])).toEqual([
+      [undefined, 'body/hcontainer[1]/section[1]'],
+      [undefined, 'body/hcontainer[1]/section[2]'],
+      [undefined, 'body/hcontainer[1]/section[3]'],
+    ]);
   });
 
   it.each(['fin', 'swe'] as const)(
@@ -1010,5 +1061,952 @@ describe('as-enacted subsection numbering', () => {
       ['found', '60 §\n\nOtsikko\n\n– – –\n\nLater unnumbered.'],
       ['not_found', undefined],
     ]);
+  });
+});
+
+describe('whole-act force and repeal metadata', () => {
+  let http: ReturnType<typeof stubFinlex>;
+
+  beforeAll(() => {
+    vi.setSystemTime(new Date('2025-06-14T23:00:00Z'));
+  });
+
+  afterEach(() => http.restore());
+
+  function actFixture(
+    year: number,
+    number: number,
+    version: string,
+    proprietary: string,
+    language: 'fin' | 'swe' = 'fin',
+  ) {
+    const work = `/akn/fi/act/statute-consolidated/${year}/${number}`;
+    const uri = `${work}/${language}@${version}`;
+    const enactedUri = `/akn/fi/act/statute/${year}/${number}/${language}@`;
+    const body = `<preface><p><docTitle>Vanha laki</docTitle></p></preface>
+      <body><chapter eId="chp_1"><num>1 luku</num><heading>Yleiset säännökset</heading>
+        <section eId="chp_1__sec_1"><num>1 §</num><content><p>Työsopimus on sopimus.</p></content></section>
+      </chapter></body>`;
+    const doc = (targetUri: string) =>
+      new Response(
+        expression(targetUri, body, {
+          meta: `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">${proprietary}</proprietary>`,
+        }),
+      );
+    const other = language === 'fin' ? 'swe' : 'fin';
+    http = stubFinlex([
+      { match: `${base}${work}/${language}@latest`, respond: () => doc(uri) },
+      { match: base + uri, respond: () => doc(uri) },
+      { match: base + enactedUri, respond: () => doc(enactedUri) },
+      { match: new RegExp(`/${number}/${other}@`), respond: new Response(null, { status: 404 }) },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: base + uri }]),
+      },
+      { match: /\/statute\/list\?/, respond: Response.json([{ akn_uri: base + enactedUri }]) },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+    return { statute: `${number}/${year}`, uri };
+  }
+
+  it('returns repealed with body evidence after a uniform repealedBy date and preserves prior and exact reads', async () => {
+    const { statute: repealedStatute, uri } = actFixture(
+      1970,
+      320,
+      '19991147',
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="1971-01-01"/></finlex:inForce>
+       <finlex:repealedBy><finlex:statuteReference>
+         <finlex:ref href="/akn/fi/act/statute-consolidated/2001/55">55/2001</finlex:ref>
+         <finlex:inForce>
+           <finlex:dateEntryIntoForce date="2001-06-01">1.6.2001</finlex:dateEntryIntoForce>
+           <finlex:noteEditorial/>
+         </finlex:inForce>
+       </finlex:statuteReference></finlex:repealedBy>`,
+    );
+
+    const before = await runToolContract(filawGetProvision, {
+      statute: repealedStatute,
+      asof: '2001-05-31',
+      provisions: ['1:1'],
+    });
+    expectTextParity(before);
+    expect(before.structuredContent).toMatchObject({
+      provisions: [
+        { status: 'found', in_force_wording: expect.stringContaining('Työsopimus on sopimus.') },
+      ],
+    });
+
+    for (const asof of ['2001-06-01', undefined]) {
+      const after = await runToolContract(filawGetProvision, {
+        statute: repealedStatute,
+        asof,
+        provisions: ['1:1'],
+      });
+      expectTextParity(after);
+      const [row] = filawGetProvision.output.parse(after.structuredContent).provisions ?? [];
+      expect(row).toMatchObject({
+        status: 'repealed',
+        snapshot_wording: expect.stringContaining('Työsopimus on sopimus.'),
+        evidence: expect.arrayContaining([
+          expect.objectContaining({
+            path: 'body',
+            expression_uri: uri,
+            act: '55/2001',
+            act_uri: '/akn/fi/act/statute/2001/55',
+            effective_from: '2001-06-01',
+          }),
+        ]),
+      });
+      expect(row?.in_force_wording).toBeUndefined();
+      expect(row?.markdown).toBeUndefined();
+    }
+
+    const exact = await runToolContract(filawGetProvision, {
+      statute: repealedStatute,
+      version: '19991147',
+      provisions: ['1:1'],
+    });
+    expectTextParity(exact);
+    expect(exact.structuredContent).toMatchObject({
+      provisions: [
+        { status: 'found', markdown: expect.stringContaining('Työsopimus on sopimus.') },
+      ],
+    });
+
+    const enacted = await runToolContract(filawGetProvision, {
+      statute: repealedStatute,
+      collection: 'as_enacted',
+      provisions: ['1:1'],
+    });
+    expectTextParity(enacted);
+    expect(enacted.structuredContent).toMatchObject({
+      provisions: [
+        { status: 'found', markdown: expect.stringContaining('Työsopimus on sopimus.') },
+      ],
+    });
+
+    const outline = await runToolContract(filawGetStatute, {
+      statute: repealedStatute,
+      asof: '2025-01-01',
+      include_evidence: true,
+    });
+    expectTextParity(outline);
+    expect(outline.structuredContent).toMatchObject({
+      is_in_force: false,
+      effective_from: '1971-01-01',
+      effective_to: '2001-05-31',
+      chapters: [
+        {
+          number: '1',
+          sections: [
+            expect.objectContaining({
+              path: 'chp_1__sec_1',
+              state: 'repealed',
+              evidence: expect.arrayContaining([
+                expect.objectContaining({
+                  path: 'body',
+                  act: '55/2001',
+                  act_uri: '/akn/fi/act/statute/2001/55',
+                  effective_from: '2001-06-01',
+                }),
+              ]),
+            }),
+          ],
+        },
+      ],
+    });
+
+    const chapterRead = await runToolContract(filawGetStatute, {
+      statute: repealedStatute,
+      asof: '2001-06-01',
+      part: '1 luku',
+    });
+    expectTextParity(chapterRead);
+    const parsedChapter = filawGetStatute.output.parse(chapterRead.structuredContent).chapters?.[0];
+    expect(parsedChapter).toMatchObject({
+      state: 'repealed',
+      sections: [
+        expect.objectContaining({
+          path: 'chp_1__sec_1',
+          state: 'repealed',
+          evidence: expect.arrayContaining([
+            expect.objectContaining({
+              path: 'body',
+              act: '55/2001',
+              act_uri: '/akn/fi/act/statute/2001/55',
+              effective_from: '2001-06-01',
+            }),
+          ]),
+        }),
+      ],
+    });
+    expect(parsedChapter?.wording).toBeUndefined();
+    expect(parsedChapter?.sections[0]?.wording).toBeUndefined();
+  });
+
+  it('keeps direct dateInForceEnd expiry without repealedBy as absent and agreeing dateInForceEnd+repealedBy as repealed', async () => {
+    const { statute: temporaryStatute } = actFixture(
+      2010,
+      1015,
+      '20101015',
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce>
+         <finlex:dateEntryIntoForce date="2010-12-01"/>
+         <finlex:dateInForceEnd date="2010-12-31"/>
+       </finlex:inForce>`,
+    );
+    const duringTemp = await runToolContract(filawGetProvision, {
+      statute: temporaryStatute,
+      asof: '2010-12-31',
+      provisions: ['1:1'],
+    });
+    const afterTemp = await runToolContract(filawGetProvision, {
+      statute: temporaryStatute,
+      asof: '2011-01-01',
+      provisions: ['1:1'],
+    });
+    expectTextParity(duringTemp);
+    expectTextParity(afterTemp);
+    expect(duringTemp.structuredContent).toMatchObject({ provisions: [{ status: 'found' }] });
+    expect(afterTemp.structuredContent).toMatchObject({ provisions: [{ status: 'not_found' }] });
+    http.restore();
+
+    const { statute: agreeingStatute } = actFixture(
+      1995,
+      106,
+      '19950106',
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce>
+         <finlex:dateEntryIntoForce date="1995-02-01"/>
+         <finlex:dateInForceEnd date="1997-02-14"/>
+       </finlex:inForce>
+       <finlex:repealedBy><finlex:statuteReference>
+         <finlex:ref href="/akn/fi/act/statute-consolidated/1997/104">104/1997</finlex:ref>
+         <finlex:inForce>
+           <finlex:dateEntryIntoForce date="1997-02-15"/>
+           <finlex:dateInForceEnd date="1998-12-31"/>
+         </finlex:inForce>
+       </finlex:statuteReference></finlex:repealedBy>`,
+    );
+    const onLastDay = await runToolContract(filawGetProvision, {
+      statute: agreeingStatute,
+      asof: '1997-02-14',
+      provisions: ['1:1'],
+    });
+    const onRepealDay = await runToolContract(filawGetProvision, {
+      statute: agreeingStatute,
+      asof: '1997-02-15',
+      provisions: ['1:1'],
+    });
+    expectTextParity(onLastDay);
+    expectTextParity(onRepealDay);
+    expect(onLastDay.structuredContent).toMatchObject({ provisions: [{ status: 'found' }] });
+    const [repRow] = filawGetProvision.output.parse(onRepealDay.structuredContent).provisions ?? [];
+    expect(repRow).toMatchObject({
+      status: 'repealed',
+      evidence: expect.arrayContaining([
+        expect.objectContaining({
+          path: 'body',
+          act: '104/1997',
+          act_uri: '/akn/fi/act/statute/1997/104',
+          effective_from: '1997-02-15',
+        }),
+      ]),
+    });
+    expect(repRow?.in_force_wording).toBeUndefined();
+    expect(repRow?.markdown).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'conflicting dateInForceEnd and repealedBy',
+      1020,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce>
+         <finlex:dateEntryIntoForce date="2010-01-01"/>
+         <finlex:dateInForceEnd date="2012-01-01"/>
+       </finlex:inForce>
+       <finlex:repealedBy><finlex:statuteReference>
+         <finlex:ref href="/akn/fi/act/statute-consolidated/2013/10">10/2013</finlex:ref>
+         <finlex:inForce><finlex:dateEntryIntoForce date="2013-01-01"/></finlex:inForce>
+       </finlex:statuteReference></finlex:repealedBy>`,
+      'conflicting_effect',
+    ],
+    [
+      'non-empty noteEditorial inside repealedBy',
+      1021,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="2010-01-01"/></finlex:inForce>
+       <finlex:repealedBy><finlex:statuteReference>
+         <finlex:ref href="/akn/fi/act/statute-consolidated/2013/10">10/2013</finlex:ref>
+         <finlex:inForce>
+           <finlex:dateEntryIntoForce date="2013-01-01"/>
+           <finlex:noteEditorial>osittain voimassa 2014 asti</finlex:noteEditorial>
+         </finlex:inForce>
+       </finlex:statuteReference></finlex:repealedBy>`,
+      'staggered_or_conditional_commencement',
+    ],
+    [
+      'multiple repealedBy refs with differing dates',
+      1022,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="2010-01-01"/></finlex:inForce>
+       <finlex:repealedBy>
+         <finlex:statuteReference>
+           <finlex:ref href="/akn/fi/act/statute-consolidated/2013/10">10/2013</finlex:ref>
+           <finlex:inForce><finlex:dateEntryIntoForce date="2013-01-01"/></finlex:inForce>
+         </finlex:statuteReference>
+         <finlex:statuteReference>
+           <finlex:ref href="/akn/fi/act/statute-consolidated/2014/20">20/2014</finlex:ref>
+           <finlex:inForce><finlex:dateEntryIntoForce date="2014-01-01"/></finlex:inForce>
+         </finlex:statuteReference>
+       </finlex:repealedBy>`,
+      'staggered_or_conditional_commencement',
+    ],
+    [
+      'repealedBy missing dateEntryIntoForce',
+      1023,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="2010-01-01"/></finlex:inForce>
+       <finlex:repealedBy><finlex:statuteReference>
+         <finlex:ref href="/akn/fi/act/statute-consolidated/2013/10">10/2013</finlex:ref>
+       </finlex:statuteReference></finlex:repealedBy>`,
+      'missing_commencement',
+    ],
+    [
+      'isInForce false without effective_to or repealedBy',
+      1024,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="2010-12-01"/></finlex:inForce>
+       <finlex:noteEditorial>kumoutunut, ks. L 955/2020</finlex:noteEditorial>`,
+      'missing_commencement',
+    ],
+    [
+      'malformed dateInForceEnd',
+      1025,
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce>
+         <finlex:dateEntryIntoForce date="2010-01-01"/>
+         <finlex:dateInForceEnd date="0000-00-00"/>
+       </finlex:inForce>`,
+      'missing_commencement',
+    ],
+  ] as const)(
+    'returns unresolved (%s) when act-level end timing is uncertain or missing',
+    async (_, number, proprietary, reason) => {
+      const { statute: uncertainStatute } = actFixture(2010, number, `2010${number}`, proprietary);
+      const run = await runToolContract(filawGetProvision, {
+        statute: uncertainStatute,
+        asof: '2025-01-01',
+        provisions: ['1:1'],
+      });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        provisions: [
+          {
+            status: 'unresolved',
+            unresolved: [{ path: 'chp_1__sec_1', reason }],
+          },
+        ],
+      });
+      const outline = await runToolContract(filawGetStatute, {
+        statute: uncertainStatute,
+        asof: '2025-01-01',
+      });
+      expectTextParity(outline);
+      const parsed = filawGetStatute.output.parse(outline.structuredContent);
+      expect(parsed.effective_to).toBeUndefined();
+      expect(parsed.chapters?.[0]?.sections[0]?.state).toBe('unresolved');
+    },
+  );
+
+  it('keeps a future-starting act with isInForce false effective on and after its start date', async () => {
+    const { statute: futureStatute } = actFixture(
+      2026,
+      1030,
+      '20261030',
+      `<finlex:isInForce value="false"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="2030-01-01"/></finlex:inForce>`,
+    );
+    const before = await runToolContract(filawGetProvision, {
+      statute: futureStatute,
+      asof: '2029-12-31',
+      provisions: ['1:1'],
+    });
+    const after = await runToolContract(filawGetProvision, {
+      statute: futureStatute,
+      asof: '2030-06-01',
+      provisions: ['1:1'],
+    });
+    expectTextParity(before);
+    expectTextParity(after);
+    expect(before.structuredContent).toMatchObject({ provisions: [{ status: 'not_found' }] });
+    expect(after.structuredContent).toMatchObject({ provisions: [{ status: 'found' }] });
+  });
+
+  it('validates sourceDate in statuteBasics and omits invalid dateEntryIntoForce', async () => {
+    const { statute: badStartStatute } = actFixture(
+      2010,
+      1031,
+      '20101031',
+      `<finlex:isInForce value="true"/>
+       <finlex:inForce><finlex:dateEntryIntoForce date="0000-00-00"/></finlex:inForce>`,
+    );
+    const stat = await runToolContract(filawGetStatute, {
+      statute: badStartStatute,
+      version: '20101031',
+    });
+    expectTextParity(stat);
+    expect(filawGetStatute.output.parse(stat.structuredContent).effective_from).toBeUndefined();
+  });
+});
+
+describe('translation dateTranslated (#53)', () => {
+  let http: ReturnType<typeof stubFinlex>;
+
+  afterEach(() => http.restore());
+
+  function translationXml(
+    uri: string,
+    {
+      dateIssued,
+      dateConsolidated,
+      dateTranslated,
+      dateProduced,
+    }: {
+      dateIssued?: string;
+      dateConsolidated?: string;
+      dateTranslated?: string;
+      dateProduced?: string;
+    },
+  ) {
+    const work = uri.slice(0, uri.lastIndexOf('/'));
+    const lang = /\/([a-z]{3})@/.exec(uri)?.[1] ?? 'eng';
+    return `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+      <act name="main">
+        <meta>
+          <identification source="#finlex">
+            <FRBRWork>
+              <FRBRuri value="${work}"/>
+              ${dateIssued ? `<FRBRdate date="${dateIssued}" name="dateIssued"/>` : ''}
+            </FRBRWork>
+            <FRBRExpression>
+              <FRBRuri value="${uri}"/>
+              ${dateConsolidated ? `<FRBRdate date="${dateConsolidated}" name="dateConsolidated"/>` : ''}
+              ${dateTranslated ? `<FRBRdate date="${dateTranslated}" name="dateTranslated"/>` : ''}
+              <FRBRlanguage language="${lang}"/>
+            </FRBRExpression>
+            <FRBRManifestation>
+              <FRBRuri value="${uri}.akn"/>
+              ${dateProduced ? `<FRBRdate date="${dateProduced}" name="dateProduced"/>` : ''}
+              <FRBRformat value="pdf"/>
+            </FRBRManifestation>
+          </identification>
+        </meta>
+        <body><componentRef showAs="main.pdf" src="main.pdf"/></body>
+      </act>
+    </akomaNtoso>`;
+  }
+
+  it('reads FRBRExpression FRBRdate[@name="dateTranslated"] without substituting other FRBR dates', async () => {
+    const statuteWork = '/akn/fi/act/statute-consolidated/2001/550';
+    const finUri = `${statuteWork}/fin@20251390`;
+    const enactedUri = '/akn/fi/act/statute/2001/550/fin@';
+    const transRoot = '/akn/fi/act/statute-foreign-language-translation/2001/550';
+    const engUri = `${transRoot}/eng@20180597`;
+    const deuUri = `${transRoot}/deu@`;
+    const rusUri = `${transRoot}/rus@20111112`;
+
+    const body = `<preface><p><docTitle>Työsopimuslaki</docTitle></p></preface>
+      <body><chapter eId="chp_7"><num>7 luku</num><section eId="chp_7__sec_1"><num>1 §</num><content><p>Teksti.</p></content></section></chapter></body>`;
+
+    http = stubFinlex([
+      {
+        match: `${base}${statuteWork}/fin@latest`,
+        respond: new Response(expression(finUri, body)),
+      },
+      { match: base + finUri, respond: new Response(expression(finUri, body)) },
+      { match: base + enactedUri, respond: new Response(expression(enactedUri, body)) },
+      { match: /\/550\/swe@/, respond: new Response(null, { status: 404 }) },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: base + finUri }]),
+      },
+      {
+        match: /\/statute-foreign-language-translation\/list\?/,
+        respond: Response.json([
+          { akn_uri: base + engUri },
+          { akn_uri: base + deuUri },
+          { akn_uri: base + rusUri },
+        ]),
+      },
+      {
+        match: base + engUri,
+        respond: new Response(
+          translationXml(engUri, {
+            dateIssued: '2001-01-26',
+            dateConsolidated: '2025-06-27',
+            dateTranslated: '2025-09-29',
+            dateProduced: '2025-10-06',
+          }),
+        ),
+      },
+      {
+        match: base + deuUri,
+        respond: new Response(
+          translationXml(deuUri, {
+            dateIssued: '1919-07-17',
+            dateConsolidated: '1998-06-26',
+            dateProduced: '2025-10-23',
+          }),
+        ),
+      },
+      {
+        match: base + rusUri,
+        respond: new Response(
+          translationXml(rusUri, {
+            dateIssued: '1999-06-11',
+            dateConsolidated: '2018-10-05',
+            dateTranslated: '0000-00-00',
+            dateProduced: '2025-08-28',
+          }),
+        ),
+      },
+    ]);
+
+    const run = await runToolContract(filawGetStatute, {
+      statute: '550/2001',
+      version: '20251390',
+      part: '7 luku',
+    });
+    expectTextParity(run);
+    const parsed = filawGetStatute.output.parse(run.structuredContent);
+    expect(parsed.translations).toEqual([
+      {
+        uri: engUri,
+        language: 'eng',
+        translated: '2025-09-29',
+        last_amendment: '597/2018',
+        url: `${base}${engUri}/main.pdf`,
+      },
+      {
+        uri: deuUri,
+        language: 'deu',
+        url: `${base}${deuUri}/main.pdf`,
+      },
+      {
+        uri: rusUri,
+        language: 'rus',
+        last_amendment: '1112/2011',
+        url: `${base}${rusUri}/main.pdf`,
+      },
+    ]);
+    expect(parsed.translations?.[1]).not.toHaveProperty('translated');
+    expect(parsed.translations?.[2]).not.toHaveProperty('translated');
+    const translationRequests = http.calls.filter(({ request }) =>
+      request.url.includes('statute-foreign-language-translation'),
+    );
+    expect(translationRequests).toHaveLength(4);
+  });
+});
+
+describe('as-enacted enacting_clause and affectedDocument links (#55)', () => {
+  let http: ReturnType<typeof stubFinlex>;
+
+  afterEach(() => http?.restore());
+
+  it('renders affectedDocument as a link in markdown() and plain text when compareWording is true', () => {
+    const uri = '/akn/fi/act/statute/2025/1390/fin@';
+    const [doc] = parseDocuments(
+      expression(
+        uri,
+        `<preamble><formula name="enactingClause">
+          <blockContainer><block name="repeals"><i>kumotaan</i> työsopimuslain (<affectedDocument href="/akn/fi/act/statute/2001/55">55/2001</affectedDocument>) 7 luvun 1 §, sekä <affectedDocument href="javascript:alert(1)">unsafe</affectedDocument> ja <affectedDocument>bare</affectedDocument>.</block></blockContainer>
+        </formula></preamble><body><section><num>1 §</num><content><p>Teksti.</p></content></section></body>`,
+      ),
+    );
+    const formula = first(doc, 'formula');
+    expect(markdown(formula, uri)).toBe(
+      '*kumotaan* työsopimuslain ([55/2001](<https://opendata.finlex.fi/finlex/avoindata/v1/akn/fi/act/statute/2001/55>)) 7 luvun 1 §, sekä unsafe ja bare.',
+    );
+    expect(markdown(formula, uri, true)).toBe(
+      '*kumotaan* työsopimuslain (55/2001) 7 luvun 1 §, sekä unsafe ja bare.',
+    );
+  });
+
+  it('includes enacting_clause on as-enacted outlines (fin and swe), joins multiple clauses, and omits on other reads', async () => {
+    const fin1390 = '/akn/fi/act/statute/2025/1390/fin@';
+    const swe1390 = '/akn/fi/act/statute/2025/1390/swe@';
+    const fin896 = '/akn/fi/act/statute/2024/896/fin@';
+    const fin1 = '/akn/fi/act/statute/2024/1/fin@';
+    const finMulti = '/akn/fi/act/statute/2024/897/fin@';
+    const finEmptyClause = '/akn/fi/act/statute/2024/898/fin@';
+    const consWork = '/akn/fi/act/statute-consolidated/2001/551';
+    const consUri = `${consWork}/fin@20251390`;
+
+    const doc1390Fin = expression(
+      fin1390,
+      `<preface><p><docTitle>Laki työsopimuslain 7 luvun muuttamisesta</docTitle></p></preface>
+      <preamble><formula name="enactingClause">
+        <p>Eduskunnan päätöksen mukaisesti</p>
+        <blockContainer><block name="repeals"><i>kumotaan</i> työsopimuslain (<affectedDocument href="/akn/fi/act/statute/2001/55">55/2001</affectedDocument>) 7 luvun 1 §,</block></blockContainer>
+        <blockContainer><block name="substitutions"><i>muutetaan</i> 7 luvun 2 § sekä 3 §:n 1 momentti, sekä</block></blockContainer>
+        <blockContainer><block name="insertions"><i>lisätään</i> 7 lukuun uusi 2 a § seuraavasti:</block></blockContainer>
+      </formula></preamble>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper"><chapter eId="chp_7"><num>7 luku</num><section eId="chp_7__sec_2"><num>2 §</num><content><p>Teksti.</p></content></section></chapter></hcontainer>
+        <hcontainer eId="entryIntoForce" name="entryIntoForce"><content><p>Tämä laki tulee voimaan 1.1.2026.</p></content></hcontainer>
+      </body>`,
+    );
+    const doc1390Swe = expression(
+      swe1390,
+      `<preface><p><docTitle>Lag om ändring av 7 kap. i arbetsavtalslagen</docTitle></p></preface>
+      <preamble><formula name="enactingClause">
+        <p>I enlighet med riksdagens beslut</p>
+        <blockContainer><block name="repeals"><i>upphävs</i> i arbetsavtalslagen (<affectedDocument href="/akn/fi/act/statute/2001/55">55/2001</affectedDocument>) 7 kap. 1 §,</block></blockContainer>
+        <blockContainer><block name="substitutions"><i>ändras</i> 7 kap. 2 § och 3 § 1 mom., samt</block></blockContainer>
+        <blockContainer><block name="insertions"><i>fogas</i> till 7 kap. en ny 2 a § som följer:</block></blockContainer>
+      </formula></preamble>
+      <body><hcontainer name="statuteProvisionsWrapper"><chapter eId="chp_7"><num>7 kap.</num><section eId="chp_7__sec_2"><num>2 §</num><content><p>Text.</p></content></section></chapter></hcontainer></body>`,
+    );
+    const doc896 = expression(
+      fin896,
+      `<preface><p><docTitle>Laki ilmastolain muuttamisesta</docTitle></p></preface>
+      <preamble><formula name="enactingClause">
+        <p>Eduskunnan päätöksen mukaisesti</p>
+        <blockContainer><block name="repeals"><i>kumotaan</i> ilmastolain (<affectedDocument href="/akn/fi/act/statute/2022/423">423/2022</affectedDocument>) 14 a § ja 21 b §:n 5 momentti, sekä</block></blockContainer>
+        <blockContainer><block name="substitutions"><i>muutetaan</i> 3 §:n 1 momentti seuraavasti:</block></blockContainer>
+      </formula></preamble>
+      <body><hcontainer name="statuteProvisionsWrapper"><section><num>3 §</num><content><p>Soveltamisala.</p></content></section></hcontainer></body>`,
+    );
+    const doc1 = expression(
+      fin1,
+      `<preface><p><docTitle>Suomen Pankin ilmoitus</docTitle></p></preface>
+      <body><hcontainer name="statuteTextWrapper"><content><p>Ilmoitus.</p></content></hcontainer></body>`,
+    );
+    const docMulti = expression(
+      finMulti,
+      `<preface><p><docTitle>Monilauseinen laki</docTitle></p></preface>
+      <preamble>
+        <formula name="enactingClause"><p>Ensimmäinen johtolause.</p></formula>
+        <formula name="enactingClause"/>
+        <formula name="enactingClause"><p>Toinen johtolause.</p></formula>
+      </preamble>
+      <body><section><num>1 §</num><content><p>Teksti.</p></content></section></body>`,
+    );
+    const docEmptyClause = expression(
+      finEmptyClause,
+      `<preface><p><docTitle>Tyhjä johtolause</docTitle></p></preface>
+      <preamble><formula name="enactingClause"><p>   </p></formula></preamble>
+      <body><section><num>1 §</num><content><p>Teksti.</p></content></section></body>`,
+    );
+    const docConsolidated = expression(
+      consUri,
+      `<preface><p><docTitle>Työsopimuslaki</docTitle></p></preface>
+      <preamble><formula name="enactingClause"><p>Eduskunnan päätöksen mukaisesti säädetään:</p></formula></preamble>
+      <body><chapter eId="chp_7"><num>7 luku</num><section eId="chp_7__sec_1"><num>1 §</num><content><p>Teksti.</p></content></section></chapter></body>`,
+    );
+
+    http = stubFinlex([
+      { match: base + fin1390, respond: new Response(doc1390Fin) },
+      { match: base + swe1390, respond: new Response(doc1390Swe) },
+      { match: base + fin896, respond: new Response(doc896) },
+      { match: base + fin1, respond: new Response(doc1) },
+      { match: base + finMulti, respond: new Response(docMulti) },
+      { match: base + finEmptyClause, respond: new Response(docEmptyClause) },
+      { match: `${base}${consWork}/fin@latest`, respond: new Response(docConsolidated) },
+      { match: base + consUri, respond: new Response(docConsolidated) },
+      {
+        match: `${base}/akn/fi/act/statute/2001/551/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      { match: /\/swe@/, respond: new Response(null, { status: 404 }) },
+      { match: /\/statute\/list\?/, respond: Response.json([]) },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: base + consUri }]),
+      },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+
+    const outlineFin = await runToolContract(filawGetStatute, {
+      statute: '1390/2025',
+      collection: 'as_enacted',
+    });
+    expectTextParity(outlineFin);
+    expect(filawGetStatute.output.parse(outlineFin.structuredContent).enacting_clause).toBe(
+      [
+        'Eduskunnan päätöksen mukaisesti',
+        '*kumotaan* työsopimuslain ([55/2001](<https://opendata.finlex.fi/finlex/avoindata/v1/akn/fi/act/statute/2001/55>)) 7 luvun 1 §,',
+        '*muutetaan* 7 luvun 2 § sekä 3 §:n 1 momentti, sekä',
+        '*lisätään* 7 lukuun uusi 2 a § seuraavasti:',
+      ].join('\n\n'),
+    );
+
+    const outlineSwe = await runToolContract(filawGetStatute, {
+      statute: '1390/2025',
+      collection: 'as_enacted',
+      language: 'swe',
+    });
+    expectTextParity(outlineSwe);
+    expect(filawGetStatute.output.parse(outlineSwe.structuredContent).enacting_clause).toBe(
+      [
+        'I enlighet med riksdagens beslut',
+        '*upphävs* i arbetsavtalslagen ([55/2001](<https://opendata.finlex.fi/finlex/avoindata/v1/akn/fi/act/statute/2001/55>)) 7 kap. 1 §,',
+        '*ändras* 7 kap. 2 § och 3 § 1 mom., samt',
+        '*fogas* till 7 kap. en ny 2 a § som följer:',
+      ].join('\n\n'),
+    );
+
+    const outline896 = await runToolContract(filawGetStatute, {
+      statute: '896/2024',
+      collection: 'as_enacted',
+    });
+    expectTextParity(outline896);
+    expect(filawGetStatute.output.parse(outline896.structuredContent).enacting_clause).toContain(
+      '([423/2022](<https://opendata.finlex.fi/finlex/avoindata/v1/akn/fi/act/statute/2022/423>)) 14 a § ja 21 b §:n 5 momentti',
+    );
+
+    const outlineMulti = await runToolContract(filawGetStatute, {
+      statute: '897/2024',
+      collection: 'as_enacted',
+    });
+    expectTextParity(outlineMulti);
+    expect(filawGetStatute.output.parse(outlineMulti.structuredContent).enacting_clause).toBe(
+      'Ensimmäinen johtolause.\n\nToinen johtolause.',
+    );
+
+    for (const input of [
+      { statute: '1/2024', collection: 'as_enacted' as const },
+      { statute: '898/2024', collection: 'as_enacted' as const },
+      { statute: '1390/2025', collection: 'as_enacted' as const, part: '7 luku' },
+      { statute: '1390/2025', collection: 'as_enacted' as const, part: 'entry_into_force' },
+      { statute: '551/2001', version: '20251390' },
+    ]) {
+      const run = await runToolContract(filawGetStatute, input);
+      expectTextParity(run);
+      expect(run.structuredContent).not.toHaveProperty('enacting_clause');
+    }
+  });
+});
+
+describe('commencement_labels selection (#56)', () => {
+  let http: ReturnType<typeof stubFinlex>;
+
+  afterEach(() => http.restore());
+
+  function stubCommencementFixture() {
+    const statuteWork = '/akn/fi/act/statute-consolidated/2001/552';
+    const finUri = `${statuteWork}/fin@20251390`;
+    const sweUri = `${statuteWork}/swe@20251390`;
+    const enactedUri = '/akn/fi/act/statute/2001/552/fin@';
+
+    const doc = (uri: string, language: 'fin' | 'swe') =>
+      expression(
+        uri,
+        `<preface><p><docTitle>${language === 'fin' ? 'Työsopimuslaki' : 'Arbetsavtalslag'}</docTitle></p></preface>
+        <body>
+          <chapter eId="chp_7"><num>7 ${language === 'fin' ? 'luku' : 'kap.'}</num>
+            <section eId="chp_7__sec_1"><num>1 §</num><content><p>Teksti.</p></content></section>
+          </chapter>
+          <chapter eId="chp_14" xmlns:finlex="http://data.finlex.fi/schema/finlex" finlex:entryIntoForce="true"><num>14 ${language === 'fin' ? 'luku' : 'kap.'}</num>
+            <content><p>${language === 'fin' ? 'Tämä laki tulee voimaan 1 päivänä kesäkuuta 2001.' : 'Denna lag träder i kraft den 1 juni 2001.'}</p></content>
+          </chapter>
+          <hcontainer name="amendmentEntryIntoForceAndApplianceProvisions">
+            <hcontainer name="entryIntoForce" eId="entryIntoForce_20220032"><heading>32/2022</heading>
+              <content><p>${language === 'fin' ? 'Vuoden 2022 siirtymäsäännös.' : 'Övergångsbestämmelse 2022.'}</p></content>
+            </hcontainer>
+            <hcontainer name="entryIntoForce" eId="entryIntoForce_20240248"><heading>248/2024</heading>
+              <content><p>${language === 'fin' ? 'Vuoden 2024 siirtymäsäännös.' : 'Övergångsbestämmelse 2024.'}</p></content>
+            </hcontainer>
+            <hcontainer name="entryIntoForce" eId="entryIntoForce_20251390"><heading>1390/2025</heading>
+              <content><p>${language === 'fin' ? 'Tämä laki tulee voimaan 1 päivänä tammikuuta 2026.' : 'Denna lag träder i kraft den 1 januari 2026.'}</p></content>
+            </hcontainer>
+          </hcontainer>
+        </body>`,
+        {
+          meta: `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+            <finlex:isInForce value="true"/>
+            <finlex:inForce><finlex:dateEntryIntoForce date="2001-06-01"/></finlex:inForce>
+            <finlex:amendedBy>
+              <finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2022/32">32/2022</finlex:ref><finlex:inForce><finlex:dateEntryIntoForce date="2022-08-01"/></finlex:inForce></finlex:statuteReference>
+              <finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2024/248">248/2024</finlex:ref><finlex:inForce><finlex:dateEntryIntoForce date="2024-05-18"/></finlex:inForce></finlex:statuteReference>
+              <finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2025/1390">1390/2025</finlex:ref><finlex:inForce><finlex:dateEntryIntoForce date="2026-01-01"/></finlex:inForce></finlex:statuteReference>
+            </finlex:amendedBy>
+          </proprietary>`,
+        },
+      );
+
+    const enactedDoc = expression(
+      enactedUri,
+      `<preface><p><docTitle>Alkuperäinen</docTitle></p></preface>
+      <body>
+        <section><num>1 §</num><content><p>Teksti.</p></content></section>
+        <hcontainer eId="entryIntoForce" name="entryIntoForce"><content><p>Tämä laki tulee voimaan 1.6.2001.</p></content></hcontainer>
+      </body>`,
+    );
+
+    http = stubFinlex([
+      { match: `${base}${statuteWork}/fin@latest`, respond: new Response(doc(finUri, 'fin')) },
+      { match: base + finUri, respond: new Response(doc(finUri, 'fin')) },
+      { match: `${base}${statuteWork}/swe@latest`, respond: new Response(doc(sweUri, 'swe')) },
+      { match: base + sweUri, respond: new Response(doc(sweUri, 'swe')) },
+      { match: base + enactedUri, respond: new Response(enactedDoc) },
+      {
+        match: base + enactedUri.replace('/fin@', '/swe@'),
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: base + finUri }, { akn_uri: base + sweUri }]),
+      },
+      { match: /\/statute\/list\?/, respond: Response.json([{ akn_uri: base + enactedUri }]) },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+    return { statute: '552/2001', finUri, sweUri, enactedUri };
+  }
+
+  it('filters commencement blocks by label in source order across languages and reports missing labels', async () => {
+    const { statute: target, finUri, sweUri, enactedUri } = stubCommencementFixture();
+
+    for (const [language, expectedText] of [
+      ['fin', '1 päivänä tammikuuta 2026'],
+      ['swe', '1 januari 2026'],
+    ] as const) {
+      const single = await runToolContract(filawGetStatute, {
+        statute: target,
+        version: '20251390',
+        language,
+        part: 'entry_into_force',
+        commencement_labels: ['20251390'],
+      });
+      expectTextParity(single);
+      const parsed = filawGetStatute.output.parse(single.structuredContent);
+      expect(parsed.commencement).toEqual([
+        {
+          path: 'entryIntoForce_20251390',
+          label: '20251390',
+          effective_from: ['2026-01-01'],
+          effective_to: [],
+          markdown: expect.stringContaining(expectedText),
+        },
+      ]);
+      expect(single.structuredContent).not.toHaveProperty('missing_commencement_labels');
+      expect(parsed.notices).toBeUndefined();
+    }
+
+    const dedupSourceOrder = await runToolContract(filawGetStatute, {
+      statute: target,
+      version: '20251390',
+      part: 'entry_into_force',
+      commencement_labels: [' 20251390 ', '', '  ', '20220032', '20251390'],
+    });
+    expectTextParity(dedupSourceOrder);
+    expect(
+      filawGetStatute.output
+        .parse(dedupSourceOrder.structuredContent)
+        .commencement?.map((row) => row.label),
+    ).toEqual(['20220032', '20251390']);
+    expect(dedupSourceOrder.structuredContent).not.toHaveProperty('missing_commencement_labels');
+
+    const partialMissing = await runToolContract(filawGetStatute, {
+      statute: target,
+      version: '20251390',
+      part: 'entry_into_force',
+      commencement_labels: ['20251390', ' 99999999 ', '99999999', '11111111'],
+    });
+    expectTextParity(partialMissing);
+    const partialData = filawGetStatute.output.parse(partialMissing.structuredContent);
+    expect(partialData.commencement?.map((row) => row.label)).toEqual(['20251390']);
+    expect(partialData.missing_commencement_labels).toEqual(['99999999', '11111111']);
+    expect(partialData.notices?.join(' ')).toContain(finUri);
+    expect(partialData.notices?.join(' ')).toContain('99999999');
+    expect(partialData.notices?.join(' ')).toContain('11111111');
+
+    const allMissing = await runToolContract(filawGetStatute, {
+      statute: target,
+      language: 'swe',
+      asof: '2026-02-01',
+      part: 'entry_into_force',
+      commencement_labels: ['88888888'],
+    });
+    expectTextParity(allMissing);
+    expect(allMissing.structuredContent).toMatchObject({
+      status: 'found',
+      commencement: [],
+      missing_commencement_labels: ['88888888'],
+      notices: [expect.stringContaining(sweUri)],
+    });
+
+    // Unlabeled original block on as_enacted does not match any requested label.
+    const enactedFiltered = await runToolContract(filawGetStatute, {
+      statute: target,
+      collection: 'as_enacted',
+      part: 'entry_into_force',
+      commencement_labels: ['20251390'],
+    });
+    expectTextParity(enactedFiltered);
+    expect(enactedFiltered.structuredContent).toMatchObject({
+      status: 'found',
+      commencement: [],
+      missing_commencement_labels: ['20251390'],
+      notices: [expect.stringContaining(enactedUri)],
+    });
+  });
+
+  it('treats empty or all-blank commencement_labels as omitted and rejects non-blank labels outside entry_into_force before I/O', async () => {
+    const { statute: target } = stubCommencementFixture();
+
+    for (const blank of [[], [''], ['  ', '']] as const) {
+      const eif = await runToolContract(filawGetStatute, {
+        statute: target,
+        version: '20251390',
+        part: 'entry_into_force',
+        commencement_labels: [...blank],
+      });
+      expectTextParity(eif);
+      expect(
+        filawGetStatute.output.parse(eif.structuredContent).commencement?.map((row) => row.label),
+      ).toEqual([undefined, '20220032', '20240248', '20251390']);
+      expect(eif.structuredContent).not.toHaveProperty('missing_commencement_labels');
+
+      const outline = await runToolContract(filawGetStatute, {
+        statute: target,
+        version: '20251390',
+        commencement_labels: [...blank],
+      });
+      expectTextParity(outline);
+      expect(outline.structuredContent).toMatchObject({ status: 'found' });
+
+      const chapter = await runToolContract(filawGetStatute, {
+        statute: target,
+        version: '20251390',
+        part: '7 luku',
+        commencement_labels: [...blank],
+      });
+      expectTextParity(chapter);
+      expect(chapter.structuredContent).toMatchObject({ status: 'found', part: '7 luku' });
+    }
+
+    const callsBeforeInvalid = http.calls.length;
+    for (const invalid of [
+      { statute: target, version: '20251390', commencement_labels: ['20251390'] },
+      { statute: target, version: '20251390', part: '7 luku', commencement_labels: [' 20251390 '] },
+    ]) {
+      const run = await runToolContract(filawGetStatute, invalid);
+      expect(run.isError).toBe(true);
+      expect(run.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'commencement_labels_without_entry_into_force',
+            recovery: { hint: expect.stringContaining('entry_into_force') },
+          },
+        },
+      });
+      expect(JSON.stringify(run.content)).toContain('commencement_labels_without_entry_into_force');
+    }
+    expect(http.calls).toHaveLength(callsBeforeInvalid);
   });
 });

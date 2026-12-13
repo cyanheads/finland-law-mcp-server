@@ -680,3 +680,90 @@ it('does not cache a traversal cancelled while reading its terminal page', async
   assertCancelled(await runToolContract(filawListAmendments, args, options));
   expect(fixture.catalogRequests).toEqual(['', expect.any(String), '', expect.any(String)]);
 });
+
+it('reuses one work-keyed version catalog across fin and swe while returning each language its own labels', async () => {
+  const work = '/akn/fi/act/statute-consolidated/2001/215';
+  const finUri = (label: string) => `${work}/fin@${label}`;
+  const sweUri = (label: string) => `${work}/swe@${label}`;
+  let currentSwe = '20240011';
+  const catalogRequests: string[] = [];
+  const firstPage = Array.from({ length: 10 }, (_, index) => ({
+    akn_uri: finUri(`2024${String(index + 1).padStart(4, '0')}`),
+  }));
+  const doc = (uri: string) =>
+    new Response(
+      expression(
+        uri,
+        '<preface><p><docTitle>Kaksikielinen laki</docTitle></p></preface><body><section eId="sec_1"><num>1 §</num><content><p>Teksti.</p></content></section></body>',
+        {
+          meta: `<proprietary xmlns:finlex="http://data.finlex.fi/schema/finlex"><finlex:amendedBy>
+            <finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2024/12"/><finlex:inForce><finlex:dateEntryIntoForce date="2024-01-01"/></finlex:inForce></finlex:statuteReference>
+            <finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2024/11"/><finlex:inForce><finlex:dateEntryIntoForce date="2024-01-01"/></finlex:inForce></finlex:statuteReference>
+          </finlex:amendedBy></proprietary>`,
+        },
+      ),
+    );
+  http = stubFinlex([
+    { match: base + finUri('latest'), respond: () => doc(finUri('20240011')) },
+    { match: base + finUri('20240011'), respond: () => doc(finUri('20240011')) },
+    { match: base + sweUri('latest'), respond: () => doc(sweUri(currentSwe)) },
+    { match: base + sweUri('20240011'), respond: () => doc(sweUri('20240011')) },
+    { match: base + sweUri('20240012'), respond: () => doc(sweUri('20240012')) },
+    {
+      match: /\/statute-consolidated\/list\?/,
+      respond: (request) => {
+        const query = new URL(request.url).searchParams;
+        const langAndVersion = query.get('langAndVersion');
+        if (langAndVersion) {
+          return Response.json([
+            {
+              akn_uri: langAndVersion.startsWith('swe@') ? sweUri(currentSwe) : finUri('20240011'),
+            },
+          ]);
+        }
+        const cursor = query.get('lastSeen');
+        catalogRequests.push(cursor ?? '');
+        if (!cursor) return Response.json(firstPage);
+        return Response.json([
+          { akn_uri: finUri('20230001') },
+          { akn_uri: finUri('20240011') },
+          { akn_uri: sweUri('20230002') },
+          { akn_uri: sweUri(currentSwe) },
+        ]);
+      },
+    },
+  ]);
+
+  const finRun = await runToolContract(filawListAmendments, {
+    statute: 'Kaksikielinen laki',
+    language: 'fin',
+  });
+  expectTextParity(finRun);
+  expect(finRun.structuredContent).toMatchObject({ first_served_version: '20230001' });
+  expect(catalogRequests).toHaveLength(2);
+
+  const sweRun = await runToolContract(filawListAmendments, {
+    statute: 'Kaksikielinen laki',
+    language: 'swe',
+  });
+  expectTextParity(sweRun);
+  expect(sweRun.structuredContent).toMatchObject({ first_served_version: '20230002' });
+  // Cross-language read on the same work reuses the cached catalog with zero extra list calls.
+  expect(catalogRequests).toHaveLength(2);
+
+  // Publishing a newer Swedish expression invalidates and reloads immediately.
+  currentSwe = '20240012';
+  const sweRefreshed = await runToolContract(filawListAmendments, {
+    statute: 'Kaksikielinen laki',
+    language: 'swe',
+  });
+  expectTextParity(sweRefreshed);
+  expect(sweRefreshed.structuredContent).toMatchObject({
+    first_served_version: '20230002',
+    rows: [
+      expect.objectContaining({ act: '12/2024', served_version: '20240012' }),
+      expect.objectContaining({ act: '11/2024' }),
+    ],
+  });
+  expect(catalogRequests).toHaveLength(4);
+});

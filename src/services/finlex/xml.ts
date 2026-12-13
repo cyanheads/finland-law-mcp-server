@@ -4,6 +4,7 @@
  */
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { DOMParser, type Element, type Node, onWarningStopParsing } from '@xmldom/xmldom';
+import { normalizeIdentifier } from './citation-grammar.js';
 import { documentUrl } from './routes.js';
 
 const finlexNamespace = 'http://data.finlex.fi/schema/finlex';
@@ -144,17 +145,179 @@ export function isOmission(node: Element): boolean {
   return node.localName === 'hcontainer' && attr(node, 'name') === 'omission';
 }
 
+const sectionRepealPattern = /^\s*(\d+(?:\s*[a-z])?)\s*§\s+(?:on kumottu|har upphävts)\b/iu;
+const subsectionRepealPattern =
+  /^\s*([1-9]\d*)\s+(?:momentti|mom\.?|momentet)\s+(?:on kumottu|har upphävts)\b/iu;
+
+/** Parse a Finlex section or subsection repeal notice into its target kind and identifier. */
+export function repealNoticeTarget(
+  text: string,
+): { kind: 'section'; number: string } | { kind: 'subsection'; number: number } | undefined {
+  const sectionMatch = sectionRepealPattern.exec(text);
+  if (sectionMatch?.[1]) {
+    return { kind: 'section', number: normalizeIdentifier(sectionMatch[1]) };
+  }
+  const subsectionMatch = subsectionRepealPattern.exec(text);
+  if (subsectionMatch?.[1]) {
+    const number = Number(subsectionMatch[1]);
+    if (Number.isSafeInteger(number)) return { kind: 'subsection', number };
+  }
+  return undefined;
+}
+
+/** Return the sole `<content>` child when a node holds only optional `<num>` and one `<content>`. */
+export function soleContent(node: Element): Element | undefined {
+  const kids = children(node);
+  if (!kids.every((child) => child.localName === 'num' || child.localName === 'content'))
+    return undefined;
+  const contents = kids.filter((child) => child.localName === 'content');
+  return contents.length === 1 ? contents[0] : undefined;
+}
+
+/** Return the repealed subsection number stated by a `<subsection>` repeal notice, if any. */
+export function repealedSubsectionNumber(node: Element): number | undefined {
+  if (node.localName !== 'subsection') return undefined;
+  const content = soleContent(node);
+  if (!content) return undefined;
+  const target = repealNoticeTarget(plain(content));
+  return target?.kind === 'subsection' ? target.number : undefined;
+}
+
+/** True when `<subsection>` holds a repeal notice matching `expectedNumber` (or its own number when known). */
+export function isSubsectionRepeal(node: Element, expectedNumber?: number): boolean {
+  const number = repealedSubsectionNumber(node);
+  if (number === undefined) return false;
+  const expected = expectedNumber ?? subsectionNumber(node);
+  return expected === undefined || number === expected;
+}
+
+/** Strip trailing or segment-embedded 8-digit version markers from an element's `eId`. */
+export function elementPath(node: Element): string | undefined {
+  return attr(node, 'eId')?.replace(/v\d{8}(?=__|$)/g, '');
+}
+
+/** Read explicit `finlex:originalVersion` and trailing `eId` version marker. */
+export function elementVersion(node: Element) {
+  const explicit = attr(node, 'finlex:originalVersion')?.match(/@(\d{8})$/)?.[1];
+  const marker = attr(node, 'eId')?.match(/v(\d{8})$/)?.[1];
+  return {
+    label: explicit ?? marker,
+    explicit,
+    marker,
+    conflict: Boolean(explicit && marker && explicit !== marker),
+  };
+}
+
+const subsecIdPattern = /(?:^|__)subsec_(\d+)(?:v\d{8})?$/u;
+const priorWordingNotePattern =
+  /\b(?:aiempi sanamuoto kuuluu|den tidigare (?:formen|lydelsen) lyder)\b/iu;
+
+/** True when an authorial note announces that the following sibling carries prior wording. */
+export function isPriorWordingNote(text: string): boolean {
+  return priorWordingNotePattern.test(text);
+}
+
+function isNoteAuthorial(node: Element): boolean {
+  return node.localName === 'hcontainer' && attr(node, 'name') === 'noteAuthorial';
+}
+
 /**
- * A subsection's number: its printed `<num>`, else the number in its `eId`, else its position
- * when no omission precedes it in its section. Amending acts print a changed subsection after an
- * omission with neither, so its number is unknown.
+ * True when repeated `<subsection>` siblings sharing `subsec_<k>` are proven version alternatives:
+ * contiguous among `<subsection>` siblings (`<hcontainer name="noteAuthorial">` allowed between
+ * them), strictly descending adoption order (an unversioned original may appear only last), and
+ * every adjacent pair linked by a prior-wording `noteAuthorial` or a repeal placeholder for `k`.
+ */
+export function isProvenSubsectionAlternatives(
+  group: readonly Element[],
+  expectedNumber?: number,
+): boolean {
+  if (group.length < 2) return false;
+  const firstNode = group[0];
+  const parent = firstNode?.parentElement;
+  if (!firstNode || !parent) return false;
+  const number =
+    expectedNumber ?? Number(subsecIdPattern.exec(attr(firstNode, 'eId') ?? '')?.[1] ?? Number.NaN);
+  if (!Number.isSafeInteger(number) || number < 1) return false;
+  const allChildren = children(parent);
+  const indices = group.map((node) => allChildren.indexOf(node));
+  if (indices.some((idx) => idx < 0)) return false;
+
+  for (let i = 0; i < group.length - 1; i++) {
+    const current = group[i];
+    const next = group[i + 1];
+    const start = indices[i];
+    const end = indices[i + 1];
+    if (!current || !next || start === undefined || end === undefined || end <= start) return false;
+
+    const between = allChildren.slice(start + 1, end);
+    if (!between.every(isNoteAuthorial)) return false;
+
+    const currentVersion = elementVersion(current);
+    const nextVersion = elementVersion(next);
+    if (!currentVersion.label) return false;
+    if (nextVersion.label && currentVersion.label <= nextVersion.label) return false;
+
+    const hasPriorNote = between.some((el) => isPriorWordingNote(plain(el)));
+    const hasRepeal =
+      repealedSubsectionNumber(current) === number || repealedSubsectionNumber(next) === number;
+    if (!hasPriorNote && !hasRepeal) return false;
+  }
+  return true;
+}
+
+/** First unproven repeated `subsec_<k>` group inside a section, invalidating `eId` numbering from there onward. */
+export type UnprovenSubsectionRepeat = {
+  number: number;
+  index: number;
+  path: string;
+  nodes: Element[];
+};
+
+/**
+ * Find the earliest unproven repeated `subsec_<k>` group in `parent`, or `undefined` when every
+ * repeated `subsec_<k>` group is a proven alternative family.
+ */
+export function firstUnprovenSubsectionRepeat(
+  parent: Element,
+): UnprovenSubsectionRepeat | undefined {
+  const subsecs = children(parent, 'subsection');
+  if (subsecs.length < 2) return undefined;
+  const groups = new Map<number, { index: number; nodes: Element[] }>();
+  for (const [index, node] of subsecs.entries()) {
+    const match = subsecIdPattern.exec(attr(node, 'eId') ?? '');
+    if (!match?.[1]) continue;
+    const number = Number(match[1]);
+    const existing = groups.get(number);
+    if (existing) existing.nodes.push(node);
+    else groups.set(number, { index, nodes: [node] });
+  }
+  for (const [number, { index, nodes }] of groups) {
+    if (nodes.length < 2) continue;
+    if (isProvenSubsectionAlternatives(nodes, number)) continue;
+    const first = nodes[0];
+    const path = (first && elementPath(first)) ?? '';
+    return { number, index, path, nodes };
+  }
+  return undefined;
+}
+
+/**
+ * A subsection's number: its printed `<num>`, else the number in its `eId` (unless an unproven
+ * repeated `subsec_<k>` precedes or includes it), else its position when no omission precedes it
+ * in its section. Amending acts print a changed subsection after an omission with neither, so its
+ * number is unknown.
  */
 export function subsectionNumber(node: Element): number | undefined {
   const printed = /^\(?(\d+)(?=[\s).]|$)/u.exec(plain(children(node, 'num')[0]))?.[1];
-  const identified = /(?:^|__)subsec_(\d+)(?:v\d{8})?$/u.exec(attr(node, 'eId') ?? '')?.[1];
-  const stated = printed ?? identified;
-  if (stated) return Number(stated);
-  const siblings = children(node.parentElement ?? undefined);
+  if (printed) return Number(printed);
+  const parent = node.parentElement;
+  if (parent) {
+    const repeat = firstUnprovenSubsectionRepeat(parent);
+    if (repeat && children(parent, 'subsection').indexOf(node) >= repeat.index) return undefined;
+  }
+  const identified = subsecIdPattern.exec(attr(node, 'eId') ?? '')?.[1];
+  if (identified) return Number(identified);
+  const siblings = children(parent ?? undefined);
   const preceding = siblings.slice(0, siblings.indexOf(node));
   if (preceding.some(isOmission)) return undefined;
   return preceding.filter((sibling) => sibling.localName === 'subsection').length + 1;
@@ -186,7 +349,7 @@ export function markdown(
     if (tag === 'br') return '\n';
     if (tag === 'i' || tag === 'em') return inner ? `*${inner}*` : '';
     if (tag === 'b' || tag === 'strong') return inner ? `**${inner}**` : '';
-    if (tag === 'ref' || tag === 'a' || tag === 'img') {
+    if (tag === 'ref' || tag === 'a' || tag === 'affectedDocument' || tag === 'img') {
       const href = attr(current, tag === 'img' ? 'src' : 'href');
       const target = href && sourceLink(href, expression);
       const label = inner || literalMarkdown(attr(current, 'alt') || href || '');

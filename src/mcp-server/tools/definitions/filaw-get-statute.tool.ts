@@ -56,6 +56,12 @@ export const filawGetStatute = tool('filaw_get_statute', {
       .trim()
       .optional()
       .describe('Chapter such as 7 luku, or entry_into_force. Omit for the outline.'),
+    commencement_labels: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Adoption labels such as 20251390 to select specific blocks when part is entry_into_force. Blank entries are ignored; omit for all blocks.',
+      ),
   }),
   output: z.object({
     ...identityFields,
@@ -137,6 +143,12 @@ export const filawGetStatute = tool('filaw_get_statute', {
       .string()
       .optional()
       .describe('Finlex link for text without numbered headings, when supplied.'),
+    enacting_clause: z
+      .string()
+      .optional()
+      .describe(
+        'Published Statute Book enacting clause in Markdown on as-enacted outlines, when present.',
+      ),
     commencement: z
       .array(
         z
@@ -151,6 +163,12 @@ export const filawGetStatute = tool('filaw_get_statute', {
       )
       .optional()
       .describe('Published commencement blocks of the selected expression.'),
+    missing_commencement_labels: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Requested commencement_labels absent from the selected expression, when filtered.',
+      ),
   }),
   errors: [
     {
@@ -193,6 +211,14 @@ export const filawGetStatute = tool('filaw_get_statute', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'The part selector is not a recognized chapter or commencement selector.',
       recovery: 'Select a chapter such as 7 luku or use entry_into_force.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'commencement_labels_without_entry_into_force',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'commencement_labels is supplied without part set to entry_into_force.',
+      recovery:
+        'Set part to entry_into_force to filter commencement blocks, or omit commencement_labels.',
       thrownBy: 'service',
     },
     {

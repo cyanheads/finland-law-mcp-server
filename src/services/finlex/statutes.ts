@@ -37,10 +37,13 @@ import {
   children,
   desc,
   expressionUri,
+  first,
+  firstUnprovenSubsectionRepeat,
   isOmission,
   markdown,
   plain,
   subsectionNumber,
+  type UnprovenSubsectionRepeat,
 } from './xml.js';
 
 type Provision = Address | string;
@@ -55,40 +58,66 @@ const missGuidance =
   'Use filaw_get_statute for the outline or filaw_list_amendments for other versions.';
 const partialSectionGuidance =
   'This text prints only part of the section. Omitted parts show as – – –, and a subsection after an omission has no stated number. Request the section without a subsection or item to read every printed part.';
+
+function unprovenRepeatGuidance(number: number, path: string): string {
+  return `Subsection numbering from ${number} onward is not established because Finlex repeats subsec_${number} (${path}) without a linked prior-wording or repeal marker. Request the whole section without a subsection to read every printed subsection.`;
+}
+
+function unprovenRepeatFor(sections: Element[], address: Address) {
+  if (address.subsection === undefined) return;
+  for (const { node } of resolveAddress(sections, {
+    section: address.section,
+    chapter: address.chapter,
+  })) {
+    const repeat = firstUnprovenSubsectionRepeat(node);
+    if (repeat && address.subsection >= repeat.number) return repeat;
+  }
+  return;
+}
 const identityGuidance =
   'Use filaw_lookup_citation or filaw_search_statutes to confirm the statute. Try the other language if the expression is missing.';
 const credit = { source_credit: finlexCredit };
 
-const versionCatalogs = new Map<string, { labels: readonly string[]; expiresAt: number }>();
+const versionCatalogs = new Map<
+  string,
+  { uris: readonly string[]; seen: ReadonlySet<string>; expiresAt: number }
+>();
 const versionCatalogTtlMs = 10 * 60_000;
 const maxVersionCatalogs = 64;
 
-async function versionCatalog(uri: string, language: Language, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const cached = versionCatalogs.get(uri);
-  if (cached) {
-    versionCatalogs.delete(uri);
-    if (cached.expiresAt > Date.now()) {
-      versionCatalogs.set(uri, cached);
-      return cached.labels;
-    }
-  }
-
-  const work = statuteWork(uri);
-  const uris = await statuteCatalog(work, signal);
-  signal.throwIfAborted();
-  const labels = Object.freeze(
+function labelsForLanguage(uris: readonly string[], work: string, language: Language) {
+  return Object.freeze(
     uris
       .filter((entry) => entry.startsWith(`${work}/${language}@`))
       .flatMap((entry) => statuteLabel(entry) ?? [])
       .sort(),
   );
-  versionCatalogs.set(uri, { labels, expiresAt: Date.now() + versionCatalogTtlMs });
+}
+
+async function versionCatalog(uri: string, language: Language, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const work = statuteWork(uri);
+  const cached = versionCatalogs.get(work);
+  if (cached) {
+    versionCatalogs.delete(work);
+    if (cached.expiresAt > Date.now() && (cached.uris.includes(uri) || cached.seen.has(uri))) {
+      versionCatalogs.set(work, cached);
+      return labelsForLanguage(cached.uris, work, language);
+    }
+  }
+
+  const uris = Object.freeze(await statuteCatalog(work, signal));
+  signal.throwIfAborted();
+  versionCatalogs.set(work, {
+    uris,
+    seen: new Set([uri]),
+    expiresAt: Date.now() + versionCatalogTtlMs,
+  });
   for (const oldest of versionCatalogs.keys()) {
     if (versionCatalogs.size <= maxVersionCatalogs) break;
     versionCatalogs.delete(oldest);
   }
-  return labels;
+  return labelsForLanguage(uris, work, language);
 }
 
 async function select(input: Selection, signal: AbortSignal) {
@@ -291,6 +320,20 @@ export async function getProvision(
       let matches = resolveAddress(snapshot.sections, address);
       let source = snapshot;
       let branch: string | undefined;
+      let resolvedParent: ChapterResolution | undefined;
+      const unresolvedRepeat = (repeat: UnprovenSubsectionRepeat) => {
+        const repeatEvidence = history.evidenceFor(repeat.nodes, source, repeat.path);
+        return {
+          status: 'unresolved' as const,
+          requested,
+          guidance: unprovenRepeatGuidance(repeat.number, repeat.path),
+          expression_versions: [
+            ...new Set(repeatEvidence.flatMap((item) => statuteLabel(item.expression_uri) ?? [])),
+          ],
+          evidence: evidence.rows(repeatEvidence),
+          unresolved: [{ path: repeat.path, reason: 'ambiguous_element_identity' as const }],
+        };
+      };
       if (identity.asof && (address.subsection || address.item)) {
         const candidates = resolveAddress(snapshot.sections, {
           section: address.section,
@@ -313,6 +356,7 @@ export async function getProvision(
           (group || (!matches.length && candidates.length === 1))
         ) {
           const parent = await history.resolve(first.node);
+          resolvedParent = parent;
           if (parent.snapshot !== snapshot || group) {
             source = parent.snapshot;
             matches = resolveAddress([parent.node], address, Boolean(group));
@@ -341,6 +385,10 @@ export async function getProvision(
             }
           }
           if (parent.issues.length && (!matches.length || (group && !parent.label))) {
+            if (!matches.length && address.subsection !== undefined) {
+              const repeat = firstUnprovenSubsectionRepeat(parent.node);
+              if (repeat && address.subsection >= repeat.number) return unresolvedRepeat(repeat);
+            }
             return {
               status: 'unresolved' as const,
               requested,
@@ -351,7 +399,12 @@ export async function getProvision(
         }
       }
       const match = matches[0];
-      if (!match)
+      if (!match) {
+        const repeat =
+          resolvedParent?.state === 'absent' || resolvedParent?.state === 'repealed'
+            ? undefined
+            : unprovenRepeatFor(resolvedParent ? [resolvedParent.node] : source.sections, address);
+        if (repeat) return unresolvedRepeat(repeat);
         return {
           status: 'not_found' as const,
           requested,
@@ -360,6 +413,7 @@ export async function getProvision(
               ? partialSectionGuidance
               : missGuidance,
         };
+      }
       const path = elementPath(match.node);
       const samePath = path && matches.every(({ node }) => elementPath(node) === path);
       const versionMatches = samePath && versionGroup(matches.map(({ node }) => node));
@@ -369,6 +423,14 @@ export async function getProvision(
         const repeated =
           new Set(candidates.map((candidate) => JSON.stringify(candidate))).size <
           candidates.length;
+        const repeat = repeated
+          ? resolveAddress(source.sections, {
+              section: address.section,
+              chapter: address.chapter,
+            })
+              .map(({ node }) => firstUnprovenSubsectionRepeat(node))
+              .find((entry) => entry !== undefined)
+          : undefined;
         return {
           status: 'ambiguous' as const,
           requested,
@@ -376,7 +438,9 @@ export async function getProvision(
           guidance:
             repeated && printsPart(source.sections, address)
               ? partialSectionGuidance
-              : 'Choose a chapter or subsection from the candidates.',
+              : repeat
+                ? unprovenRepeatGuidance(repeat.number, repeat.path)
+                : 'Choose a chapter or subsection from the candidates.',
         };
       }
       const resolved = versionMatches
@@ -496,9 +560,21 @@ function chapterWording(
   return residual || undefined;
 }
 
+function enactingClause(doc: Element, uri: string): string | undefined {
+  const clauses = children(first(doc, 'preamble'), 'formula')
+    .filter((node) => attr(node, 'name') === 'enactingClause')
+    .map((node) => markdown(node, uri))
+    .filter((text) => text.length > 0);
+  return clauses.length ? clauses.join('\n\n') : undefined;
+}
+
 /** Expose the selected statute's outline, chapter, or published commencement blocks. */
 export async function getStatute(
-  input: Selection & { part?: string | undefined; include_evidence?: boolean | undefined },
+  input: Selection & {
+    part?: string | undefined;
+    include_evidence?: boolean | undefined;
+    commencement_labels?: string[] | undefined;
+  },
   signal: AbortSignal,
 ) {
   const part = input.part?.trim() || undefined;
@@ -509,6 +585,14 @@ export async function getStatute(
   if (part && part !== 'entry_into_force' && !chapter) {
     throw validationError('Select a chapter such as 7 luku or use entry_into_force.', {
       reason: 'invalid_statute_part',
+    });
+  }
+  const commencementLabels = [
+    ...new Set((input.commencement_labels ?? []).map((label) => label.trim()).filter(Boolean)),
+  ];
+  if (commencementLabels.length && part !== 'entry_into_force') {
+    throw validationError('commencement_labels is only valid with part: "entry_into_force".', {
+      reason: 'commencement_labels_without_entry_into_force',
     });
   }
   const selected = await select(input, signal);
@@ -539,18 +623,36 @@ export async function getStatute(
   }
   if (part === 'entry_into_force') {
     const amendments = amendmentRows(doc);
-    const blocks = commencementBlocks(doc).map((block) => {
+    const requested = commencementLabels.length ? new Set(commencementLabels) : undefined;
+    const blocks = commencementBlocks(doc).flatMap((block) => {
       const label = attr(block, 'eId')?.match(/^entryIntoForce_(\d{8})$/)?.[1];
+      if (requested && (!label || !requested.has(label))) return [];
       const row = label && amendments.get(label);
-      return {
-        path: elementPath(block),
-        label,
-        effective_from: row ? row.starts : basics.effective_from ? [basics.effective_from] : [],
-        effective_to: row ? row.ends : basics.effective_to ? [basics.effective_to] : [],
-        markdown: markdown(block, uri),
-      };
+      return [
+        {
+          path: elementPath(block),
+          label,
+          effective_from: row ? row.starts : basics.effective_from ? [basics.effective_from] : [],
+          effective_to: row ? row.ends : basics.effective_to ? [basics.effective_to] : [],
+          markdown: markdown(block, uri),
+        },
+      ];
     });
-    return { ...base, status: 'found' as const, commencement: blocks };
+    const matched = new Set(blocks.flatMap((block) => (block.label ? [block.label] : [])));
+    const missing = requested ? commencementLabels.filter((label) => !matched.has(label)) : [];
+    const notices = missing.length
+      ? [
+          ...(identity.notices ?? []),
+          `Commencement labels not found in ${uri}: ${missing.join(', ')}.`,
+        ]
+      : identity.notices;
+    return {
+      ...base,
+      ...(notices && { notices }),
+      status: 'found' as const,
+      commencement: blocks,
+      ...(missing.length && { missing_commencement_labels: missing }),
+    };
   }
   const evidence = evidenceIndex();
   const summarize = (node: Element, result: ChapterResolution) => ({
@@ -622,10 +724,15 @@ export async function getStatute(
     ? []
     : await Promise.all((sectionsByChapter.get(undefined) ?? []).map(summarizeSection));
   const status = chapter && !chosen.length ? ('part_not_found' as const) : ('found' as const);
+  const clause =
+    status === 'found' && input.collection === 'as_enacted' && !part
+      ? enactingClause(doc, uri)
+      : undefined;
   return {
     ...base,
     ...(await outlineDecrees()),
     status,
+    ...(clause && { enacting_clause: clause }),
     chapters: chapterRows,
     commencement_blocks: evidence.blocks,
     sections,

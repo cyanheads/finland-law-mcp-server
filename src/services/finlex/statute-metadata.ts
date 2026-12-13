@@ -86,8 +86,31 @@ export function statuteHasText(doc: Element): boolean {
 
 const sourceDate = z.iso.date().refine((date) => !date.startsWith('0000-'));
 
-/** Act-level timing, keeping a repeal's first excluded day distinct from an inclusive end. */
-export function statuteForce(doc: Element) {
+function parseDateNodes(nodes: Element[]) {
+  const valid = new Set<string>();
+  let invalid = false;
+  for (const node of nodes) {
+    const parsed = sourceDate.safeParse(attr(node, 'date')).data;
+    if (parsed) valid.add(parsed);
+    else invalid = true;
+  }
+  const dates = [...valid];
+  return {
+    dates,
+    invalid,
+    single: !invalid && dates.length === 1 ? dates[0] : undefined,
+  };
+}
+
+/** Validated repeal reference extracted from `finlex:repealedBy`. */
+export type RepealReference = {
+  act?: string | undefined;
+  uri?: string | undefined;
+  effective_from?: string | undefined;
+};
+
+/** Act-level timing, repeal references, and end-date uncertainty. */
+export function statuteTiming(doc: Element) {
   const property = first(first(doc, 'meta'), 'proprietary');
   const force = children(property, 'inForce')[0];
   const readDate = (node: Element | undefined, tag: string) => {
@@ -95,32 +118,93 @@ export function statuteForce(doc: Element) {
     return sourceDate.safeParse(value).data;
   };
   const value = attr(first(property, 'isInForce'), 'value');
+  const is_in_force = value === 'true' ? true : value === 'false' ? false : undefined;
   const effective_from = readDate(force, 'dateEntryIntoForce');
-  const end = readDate(force, 'dateInForceEnd');
-  const hasEnd = first(force, 'dateInForceEnd') !== undefined;
-  const repeals = children(first(property, 'repealedBy'), 'statuteReference').map((reference) =>
-    readDate(first(reference, 'inForce'), 'dateEntryIntoForce'),
-  );
-  const [repeal] = repeals;
+  const parsedEnds = parseDateNodes(children(force, 'dateInForceEnd'));
+  const invalidEnd = parsedEnds.invalid;
+  const multiEnd = parsedEnds.dates.length > 1;
+  const end = parsedEnds.single;
+
+  const repealedBy = first(property, 'repealedBy');
+  const repealNodes = children(repealedBy, 'statuteReference');
+  const hasRepealContent =
+    repealedBy !== undefined && (children(repealedBy).length > 0 || plain(repealedBy).length > 0);
+  const hasRepealNote = desc(repealedBy, 'noteEditorial').some((node) => plain(node).length > 0);
+
+  let anyStaggeredRef = false;
+  let anyMissingRepealDate = false;
+  const repeals: RepealReference[] = repealNodes.map((reference) => {
+    const ref = first(reference, 'ref');
+    const href = attr(ref, 'href') ?? '';
+    const refMatch = /^\/akn\/fi\/act\/statute(?:-consolidated)?\/(?!0000)(\d{4})\/([\w-]+)$/u.exec(
+      href,
+    );
+    const uri =
+      refMatch?.[1] && refMatch[2]
+        ? `/akn/fi/act/statute/${refMatch[1]}/${refMatch[2]}`
+        : undefined;
+    const act =
+      plain(ref) || (refMatch?.[1] && refMatch[2] ? `${refMatch[2]}/${refMatch[1]}` : undefined);
+    const parsedDates = parseDateNodes(
+      children(reference, 'inForce').flatMap((node) => children(node, 'dateEntryIntoForce')),
+    );
+    if (parsedDates.dates.length > 1) anyStaggeredRef = true;
+    if (!parsedDates.single && parsedDates.dates.length <= 1) anyMissingRepealDate = true;
+    return { act, uri, effective_from: parsedDates.single };
+  });
+
+  const allRepealDates = [
+    ...new Set(repeals.flatMap(({ effective_from: date }) => (date ? [date] : []))),
+  ];
+  const staggeredRepeal = hasRepealNote || anyStaggeredRef || allRepealDates.length > 1;
+  let missingRepealDate = (hasRepealContent && repealNodes.length === 0) || anyMissingRepealDate;
+
   let repealEnd: string | undefined;
-  if (repeal && repeals.every((date) => date === repeal)) {
-    const previousDay = new Date(repeal);
+  if (repeals.length > 0 && !staggeredRepeal && !missingRepealDate && allRepealDates[0]) {
+    const previousDay = new Date(allRepealDates[0]);
     previousDay.setUTCDate(previousDay.getUTCDate() - 1);
     repealEnd = sourceDate.safeParse(previousDay.toISOString().slice(0, 10)).data;
+    if (!repealEnd) missingRepealDate = true;
   }
-  const conflictingEnds = Boolean(end && repealEnd && end !== repealEnd);
+
+  const conflictingEnds = Boolean(end && repealEnd && end !== repealEnd) || multiEnd;
+  const uncertainEnd = conflictingEnds || invalidEnd || staggeredRepeal || missingRepealDate;
+  const effective_to = uncertainEnd ? undefined : (end ?? repealEnd);
+  const endIssue:
+    | 'conflicting_effect'
+    | 'staggered_or_conditional_commencement'
+    | 'missing_commencement'
+    | undefined = conflictingEnds
+    ? 'conflicting_effect'
+    : staggeredRepeal
+      ? 'staggered_or_conditional_commencement'
+      : invalidEnd ||
+          missingRepealDate ||
+          (is_in_force === false &&
+            !effective_to &&
+            !(effective_from && effective_from > helsinkiToday()))
+        ? 'missing_commencement'
+        : undefined;
+
   return {
-    is_in_force: value === 'true' ? true : value === 'false' ? false : undefined,
+    is_in_force,
     effective_from,
-    effective_to: conflictingEnds ? undefined : (end ?? repealEnd),
-    uncertainEnd: conflictingEnds || (hasEnd && !end) || (repeals.length > 0 && !repealEnd),
+    effective_to,
+    uncertainEnd,
+    endIssue,
+    repeals,
   };
+}
+
+/** Act-level timing, keeping a repeal's first excluded day distinct from an inclusive end. */
+export function statuteForce(doc: Element) {
+  const { is_in_force, effective_from, effective_to, uncertainEnd } = statuteTiming(doc);
+  return { is_in_force, effective_from, effective_to, uncertainEnd };
 }
 
 export function statuteBasics(doc: Element) {
   const meta = first(doc, 'meta');
   const property = first(meta, 'proprietary');
-  const force = children(property, 'inForce')[0];
   const references = children(first(meta, 'references'));
   const resolve = (tag: string) => {
     const id = attr(first(property, tag), 'refersTo')?.slice(1);
@@ -132,14 +216,14 @@ export function statuteBasics(doc: Element) {
       : undefined;
   };
   const authoritative = attr(first(meta, 'FRBRauthoritative'), 'value');
-  const inForce = attr(first(property, 'isInForce'), 'value');
+  const { is_in_force, effective_from, effective_to } = statuteForce(doc);
   return {
     type: resolve('typeStatute'),
     administrative_branch: resolve('administrativeBranch'),
     authoritative: authoritative === undefined ? undefined : authoritative === 'true',
-    is_in_force: inForce === undefined ? undefined : inForce === 'true',
-    effective_from: attr(first(force, 'dateEntryIntoForce'), 'date'),
-    effective_to: attr(first(force, 'dateInForceEnd'), 'date'),
+    is_in_force,
+    effective_from,
+    effective_to,
     keywords: keywords(doc),
   };
 }
@@ -361,12 +445,16 @@ export async function statuteReferences(
     translationUris.map(async (translationUri) => {
       const translation = await getDocument(translationUri, signal);
       const label = statuteLabel(translationUri);
-      const translated = first(translation, 'dateTranslated');
+      const dateNode = desc(first(translation, 'FRBRExpression'), 'FRBRdate').find(
+        (node) => attr(node, 'name') === 'dateTranslated',
+      );
+      const translated = sourceDate.safeParse(attr(dateNode, 'date')).data;
+      const lastAmendment = label && actNumber(label);
       return {
         uri: translationUri,
         language: /\/([a-z]{3})@/.exec(translationUri)?.[1],
-        translated: attr(translated, 'date') ?? (plain(translated) || undefined),
-        last_amendment: label && actNumber(label),
+        ...(translated && { translated }),
+        ...(lastAmendment && { last_amendment: lastAmendment }),
         url: `${finlexApiBase}${translationUri}/main.pdf`,
       };
     }),
