@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getGovernmentProposalTool } from '@/mcp-server/tools/definitions/filaw-get-government-proposal.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { searchDecisionsTool } from '@/mcp-server/tools/definitions/filaw-search-decisions.tool.js';
+import { searchGovernmentProposalsTool } from '@/mcp-server/tools/definitions/filaw-search-government-proposals.tool.js';
 import { searchStatutesTool } from '@/mcp-server/tools/definitions/filaw-search-statutes.tool.js';
 import {
   base,
@@ -136,6 +137,89 @@ describe('Proposal discovery', () => {
     const invalid = await runToolContract(getGovernmentProposalTool, { proposal, max_level: 0 });
     expect(invalid.isError).toBe(true);
     expect(http.calls).toHaveLength(1);
+  });
+
+  it('reports unknown on a page-sourced proposal PDF manifestation and fetches real XML on read', async () => {
+    const cutUri = `${proposalRoot}/2025/891/fin@`;
+    const bothUri = `${proposalRoot}/2025/892/fin@`;
+    const url = base + proposalRoot;
+    const limit1 =
+      'limit=1&langAndVersion=fin%40&sortBy=number&startYear=2025&endYear=2025&titleContains=ty%C3%B6sopimuslain';
+    const limit5 =
+      'limit=5&langAndVersion=fin%40&sortBy=number&startYear=2025&endYear=2025&titleContains=ty%C3%B6sopimuslain';
+    const pdfBody =
+      '<preface><docTitle>Hallituksen esitys</docTitle></preface><mainBody><componentRef showAs="main.pdf" src="main.pdf"/></mainBody>';
+    const xmlBody = (heading: string) =>
+      `<preface><docTitle>Hallituksen esitys</docTitle></preface><mainBody><hcontainer name="bills"><heading>${heading}</heading><p>Lakiteksti.</p></hcontainer></mainBody>`;
+    http.route(
+      { match: `${url}/list?${limit1}`, respond: Response.json([{ akn_uri: cutUri }]) },
+      { match: `${url}?${limit1}`, respond: page(expression(cutUri, pdfBody, { format: 'pdf' })) },
+      {
+        match: base + cutUri,
+        respond: new Response(expression(cutUri, xmlBody('Laki työsopimuslain muuttamisesta'))),
+      },
+      { match: `${url}/list?${limit5}`, respond: Response.json([{ akn_uri: bothUri }]) },
+      {
+        match: `${url}?${limit5}`,
+        respond: page(
+          expression(bothUri, pdfBody, { format: 'pdf' }),
+          expression(bothUri, xmlBody('Laki työsopimuslain muuttamisesta')),
+        ),
+      },
+    );
+
+    const searchCut = await runToolContract(searchGovernmentProposalsTool, {
+      title: 'työsopimuslain',
+      start_year: 2025,
+      end_year: 2025,
+      limit: 1,
+    });
+    expectTextParity(searchCut);
+    expect(searchGovernmentProposalsTool.output.parse(searchCut.structuredContent)).toMatchObject({
+      items: [{ uri: cutUri, number: 'HE 891/2025', text_availability: 'unknown' }],
+    });
+    // Zero extra document requests during search (/list + XML page = 2).
+    expect(http.calls).toHaveLength(2);
+
+    const readCut = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 891/2025',
+      part: 'heading-1',
+    });
+    expectTextParity(readCut);
+    expect(getGovernmentProposalTool.output.parse(readCut.structuredContent)).toMatchObject({
+      result: {
+        status: 'part',
+        text_availability: 'xml',
+        selector: 'heading-1',
+        heading: 'Laki työsopimuslain muuttamisesta',
+        text: expect.stringContaining('Lakiteksti.'),
+      },
+    });
+    // Follow-up read fetched the real XML expression (3rd request).
+    expect(http.calls).toHaveLength(3);
+
+    const searchBoth = await runToolContract(searchGovernmentProposalsTool, {
+      title: 'työsopimuslain',
+      start_year: 2025,
+      end_year: 2025,
+      limit: 5,
+    });
+    expectTextParity(searchBoth);
+    expect(searchGovernmentProposalsTool.output.parse(searchBoth.structuredContent)).toMatchObject({
+      items: [{ uri: bothUri, number: 'HE 892/2025', text_availability: 'xml' }],
+    });
+    expect(http.calls).toHaveLength(5);
+
+    const readBoth = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 892/2025',
+      part: 'heading-1',
+    });
+    expectTextParity(readBoth);
+    expect(getGovernmentProposalTool.output.parse(readBoth.structuredContent)).toMatchObject({
+      result: { status: 'part', text_availability: 'xml', selector: 'heading-1' },
+    });
+    // Cached XML from the limit=5 page served without an extra upstream call.
+    expect(http.calls).toHaveLength(5);
   });
 });
 

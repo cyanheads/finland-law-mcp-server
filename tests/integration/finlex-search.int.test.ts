@@ -395,4 +395,48 @@ describe('Finlex search contracts', () => {
     }
     expect(http.calls).toHaveLength(3);
   });
+
+  it('does not poison getDocument cache when an as_enacted statute search page ends on a PDF manifestation', async () => {
+    const root = '/akn/fi/act/statute';
+    const uri = `${root}/2025/391/fin@`;
+    const filters = 'limit=1&langAndVersion=fin%40&sortBy=number&startYear=2025&endYear=2025';
+    const pdfStub = expression(
+      uri,
+      '<preface><docTitle>Testiasetus</docTitle></preface><body><componentRef src="main.pdf"/></body>',
+      { format: 'pdf' },
+    );
+    const fullXml = expression(
+      uri,
+      '<preface><docTitle>Testiasetus</docTitle></preface><body><section><num>1 §</num><p>Julkaistu teksti.</p></section></body>',
+    );
+    http.route(
+      { match: `${base + root}/list?${filters}`, respond: Response.json([{ akn_uri: uri }]) },
+      { match: `${base + root}?${filters}`, respond: page(pdfStub) },
+      { match: base + uri, respond: new Response(fullXml) },
+      { match: /\/statute\/list\?.*&documentNumber=/, respond: Response.json([]) },
+      { match: `${base + root}/2025/391/swe@`, respond: new Response(null, { status: 404 }) },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    );
+
+    const search = await runToolContract(searchStatutesTool, {
+      collection: 'as_enacted',
+      start_year: 2025,
+      end_year: 2025,
+      limit: 1,
+    });
+    expectTextParity(search);
+    expect(http.calls).toHaveLength(2);
+
+    const detail = await runToolContract(filawGetStatute, {
+      statute: '391/2025',
+      collection: 'as_enacted',
+    });
+    expectTextParity(detail);
+    expect(detail.structuredContent).toMatchObject({
+      status: 'found',
+      expression_uri: uri,
+      title_fin: 'Testiasetus',
+    });
+    expect(http.calls.some(({ request }) => request.url === base + uri)).toBe(true);
+  });
 });

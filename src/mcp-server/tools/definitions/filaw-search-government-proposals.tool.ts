@@ -99,7 +99,10 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
       );
     }
     return {
-      items: rows.map(({ node, change_status }) => ({ ...proposalSummary(node), change_status })),
+      items: rows.map(({ node, fromPage, change_status }) => ({
+        ...proposalSummary(node, { fromPage }),
+        change_status,
+      })),
       limit,
       next_cursor,
       source: credit,

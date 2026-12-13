@@ -231,12 +231,13 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   const documents = new Map<string, (typeof page)[number]>();
   for (const node of page) {
     const key = identity(expressionUri(node));
-    if (!documents.has(key) || attr(first(node, 'FRBRformat'), 'value') === 'xml')
+    if (!documents.has(key) || attr(first(node, 'FRBRformat'), 'value')?.toLowerCase() === 'xml')
       documents.set(key, node);
   }
   const rows = await Promise.all(
     Array.from(unique, async ([key, row]) => {
-      const node = documents.get(key) ?? (await getDocument(row.akn_uri, signal));
+      const pageNode = documents.get(key);
+      const node = pageNode ?? (await getDocument(row.akn_uri, signal));
       if (!node) {
         throw sourceShapeError('Finlex listed an expression that could not be retrieved.', {
           expression: row.akn_uri,
@@ -245,6 +246,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
       const status = input.published_since ? changeStatus.safeParse(row.status) : undefined;
       return {
         node,
+        fromPage: pageNode !== undefined,
         ...(status?.success && status.data !== undefined && { change_status: status.data }),
       };
     }),

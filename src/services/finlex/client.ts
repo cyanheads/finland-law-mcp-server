@@ -53,7 +53,9 @@ function rememberDocument(
     (element) => attr(element, 'name') === 'dateConsolidated',
   );
   const identity = `${key}|${attr(date, 'date') ?? ''}`;
-  const pdf = attr(first(node, 'FRBRformat'), 'value') === 'pdf';
+  const pdf = attr(first(node, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
+  // Multi-document pages count manifestations, so a PDF stub can cut off an available XML copy.
+  if (options.fromPage && pdf) return node;
   const expiresAt = Date.now() + cacheTtlMs;
   const cached = documents.get(key);
   // An XML manifestation contains the body and metadata of a matching PDF manifestation.

@@ -46,6 +46,11 @@ export const decisionSummarySchema = z.object({
   first_paragraph: z.string().optional().describe('First published paragraph of the headnote.'),
 });
 
+/** Return the published `<header><docNumber>` text when present, without falling back to the URI. */
+export function publishedDecisionNumber(root: Element): string | undefined {
+  return plain(first(first(root, 'header'), 'docNumber')) || undefined;
+}
+
 /** Shared case metadata without synthesizing a missing ECLI. */
 export function decisionSummary(root: Element): z.infer<typeof decisionSummarySchema> {
   const aliases = desc(first(root, 'FRBRWork'), 'FRBRalias');
@@ -58,8 +63,7 @@ export function decisionSummary(root: Element): z.infer<typeof decisionSummarySc
   const introduction = first(first(root, 'judgmentBody'), 'introduction');
   return {
     uri,
-    number:
-      plain(first(first(root, 'header'), 'docNumber')) || uri.split('/').slice(-3, -1).join('/'),
+    number: publishedDecisionNumber(root) || uri.split('/').slice(-3, -1).join('/'),
     ecli: alias('ecli'),
     date: issueDate(root),
     diary_number: alias('diaryNumber'),
@@ -91,11 +95,15 @@ export const proposalSummarySchema = z.object({
 });
 
 /** Proposal rows and detail views use the same manifestation and affected-statute evidence. */
-export function proposalSummary(root: Element): z.infer<typeof proposalSummarySchema> {
+export function proposalSummary(
+  root: Element,
+  options: { fromPage?: boolean } = {},
+): z.infer<typeof proposalSummarySchema> {
   const uri = expressionUri(root);
   const [year, number] = uri.split('/').slice(-3);
   const main = first(root, 'mainBody');
   const hasText = children(main).some((node) => node.localName !== 'componentRef' && plain(node));
+  const pdfManifestation = attr(first(root, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
   return {
     uri,
     number: `HE ${number}/${year}`,
@@ -109,7 +117,8 @@ export function proposalSummary(root: Element): z.infer<typeof proposalSummarySc
     }),
     text_availability: hasText
       ? 'xml'
-      : desc(main, 'componentRef').some((ref) => attr(ref, 'src') === 'main.pdf')
+      : !(options.fromPage && pdfManifestation) &&
+          desc(main, 'componentRef').some((ref) => attr(ref, 'src') === 'main.pdf')
         ? 'pdf_only'
         : 'unknown',
   };

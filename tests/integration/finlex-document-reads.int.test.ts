@@ -688,6 +688,280 @@ describe('Decision reads', () => {
     );
     expect(http.calls).toHaveLength(0);
   });
+
+  it('reports published decision number mismatches, preserves historical notices, and ignores exact URIs or missing docNumber', async () => {
+    const kko275 = '/akn/fi/judgment/supreme-court-other-decision/2023/275/fin@';
+    const kko24 = '/akn/fi/judgment/supreme-court-other-decision/2026/24/fin@';
+    const kko16 = '/akn/fi/judgment/supreme-court-other-decision/2024/16/fin@';
+    const kko1974 = '/akn/fi/judgment/supreme-court-precedent/1974/II-7/fin@';
+    const noDocNum = '/akn/fi/judgment/supreme-court-other-decision/2024/992/fin@';
+    const mao19 = '/akn/fi/judgment/market-court-decision/2021/19/fin@';
+    const kho1960 = '/akn/fi/judgment/supreme-administrative-court-precedent/1960/I-2/fin@';
+    const kko2024Swe = '/akn/fi/judgment/supreme-court-precedent/2024/12/swe@';
+    http.route(
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2023/275/fin@`,
+        respond: new Response(
+          expression(kko275, '<header><docNumber>KKO 275/2026</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2026/24/fin@`,
+        respond: new Response(
+          expression(kko24, '<header><docNumber>KKO 1068 6086/2026</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/16/fin@`,
+        respond: new Response(
+          expression(kko16, '<header><docNumber>KKO 16/2024</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/1974/II-7/fin@`,
+        respond: new Response(
+          expression(
+            kko1974,
+            '<header><docNumber>KKO 1975 II 7</docNumber></header><judgmentBody><introduction><p>Tiivistelmä.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/992/fin@`,
+        respond: new Response(expression(noDocNum, '<judgmentBody/>')),
+      },
+      {
+        match: `${base}/akn/fi/doc/market-court-decision/2021/19/fin@`,
+        respond: new Response(
+          expression(mao19, '<header><docNumber>MAO:19/21</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-precedent/1960/I-2/fin@`,
+        respond: new Response(
+          expression(kho1960, '<header><docNumber>KHO:1960-I-2</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/2024/12/swe@`,
+        respond: new Response(
+          expression(kko2024Swe, '<header><docNumber>HD:2024:12</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2026/275/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+    );
+
+    const run = await runToolContract(getDecisionTool, {
+      decisions: [
+        'KKO 275/2023',
+        'HD 275/2023',
+        `${base}/akn/fi/doc/supreme-court-other-decision/2023/275/fin@`,
+        'KKO 24/2026',
+        'KKO 275/2026',
+        'KKO 1068 6086/2026',
+        'KKO 16/2024',
+        'HD 16/2024',
+        'KKO 1974 II 7',
+        'KKO 992/2024',
+      ],
+    });
+    expectTextParity(run);
+    const items = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(items[0]).toMatchObject({
+      status: 'found',
+      number: 'KKO 275/2026',
+      notice: expect.stringContaining('KKO 275/2026'),
+    });
+    expect(items[1]).toMatchObject({
+      status: 'found',
+      number: 'KKO 275/2026',
+      notice: expect.stringContaining('KKO 275/2026'),
+    });
+    // Exact URI bypasses written-citation mismatch notice.
+    expect(items[2]?.status === 'found' ? items[2].notice : 'unexpected').toBeUndefined();
+    expect(items[3]).toMatchObject({
+      status: 'found',
+      number: 'KKO 1068 6086/2026',
+      notice: expect.stringContaining('KKO 1068 6086/2026'),
+    });
+    expect(items[4]).toMatchObject({ status: 'not_found', found: false, stage: 'lookup' });
+    expect(items[5]).toMatchObject({ status: 'not_found', found: false, stage: 'parse' });
+    expect(items[6]?.status === 'found' ? items[6].notice : 'unexpected').toBeUndefined();
+    expect(items[7]?.status === 'found' ? items[7].notice : 'unexpected').toBeUndefined();
+    // Pre-1980 summary with mismatch preserves both notices.
+    expect(items[8]).toMatchObject({
+      status: 'found',
+      notice: expect.stringContaining('KKO 1975 II 7'),
+    });
+    expect(items[8]).toMatchObject({
+      status: 'found',
+      notice: expect.stringContaining('short summary'),
+    });
+    expect(items[9]?.status === 'found' ? items[9].notice : 'unexpected').toBeUndefined();
+
+    const aliasRun = await runToolContract(getDecisionTool, {
+      decisions: ['MAO:19/2021', 'KHO 1960 I 2'],
+    });
+    expectTextParity(aliasRun);
+    for (const row of getDecisionTool.output.parse(aliasRun.structuredContent).decisions) {
+      expect(row.status).toBe('found');
+      expect(row.status === 'found' ? row.notice : 'unexpected').toBeUndefined();
+    }
+
+    const sweRun = await runToolContract(getDecisionTool, {
+      decisions: ['KKO:2024:12'],
+      language: 'swe',
+    });
+    expectTextParity(sweRun);
+    const [sweRow] = getDecisionTool.output.parse(sweRun.structuredContent).decisions;
+    expect(sweRow?.status).toBe('found');
+    expect(sweRow?.status === 'found' ? sweRow.notice : 'unexpected').toBeUndefined();
+  });
+
+  it('rejects impossible archive dates with zero requests, notices wrong valid dates, and deduplicates concurrent batch fetches', async () => {
+    const h1158 = '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1158/fin@';
+    const h1158Swe =
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1158/swe@';
+    const dedupKko = '/akn/fi/judgment/supreme-court-precedent/2024/889/fin@';
+    const num1946 = '/akn/fi/judgment/supreme-administrative-court-decision-summary/1946/2489/fin@';
+    const sparse2018 =
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2018/19/fin@';
+    http.route(
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2021/H1158/fin@`,
+        respond: () =>
+          new Response(
+            expression(h1158, '<header><docNumber>KHO 7.4.2021/H1158</docNumber></header>', {
+              work: '<FRBRdate name="dateIssued" date="2021-04-07"/>',
+            }),
+          ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2021/H1158/swe@`,
+        respond: () =>
+          new Response(
+            expression(h1158Swe, '<header><docNumber>HFD 7.4.2021/H1158</docNumber></header>', {
+              work: '<FRBRdate name="dateIssued" date="2021-04-07"/>',
+            }),
+          ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/2024/889/fin@`,
+        respond: () =>
+          new Response(
+            expression(dedupKko, '<header><docNumber>KKO:2024:889</docNumber></header>'),
+          ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/1946/2489/fin@`,
+        respond: () =>
+          new Response(
+            expression(num1946, '<header><docNumber>KHO 1.10.1946/2489</docNumber></header>', {
+              work: '<FRBRdate name="dateIssued" date="1946-10-01"/>',
+            }),
+          ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2018/19/fin@`,
+        respond: () =>
+          new Response(
+            expression(sparse2018, '<judgmentBody/>', {
+              work: '<FRBRdate name="dateIssued" date="2018-01-19"/>',
+            }),
+          ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2020/H1157/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2000/1/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+    );
+
+    const invalid = await runToolContract(getDecisionTool, {
+      decisions: [
+        'KHO 31.2.2021/H1157',
+        'HFD 31.2.2021/H1157',
+        'KHO 29.2.2021/H1157',
+        'KHO 31.4.2021/H1157',
+        'KHO 29.2.1900/1',
+      ],
+    });
+    expectTextParity(invalid);
+    expect(http.calls).toHaveLength(0);
+    expect(getDecisionTool.output.parse(invalid.structuredContent).decisions).toMatchObject(
+      Array.from({ length: 5 }, () => ({ status: 'not_found', found: false, stage: 'parse' })),
+    );
+
+    // Concurrent identical expression paths fetch once while preserving per-item notices and order.
+    const dedup = await runToolContract(getDecisionTool, {
+      decisions: [
+        'KHO 1.1.2021/H1158',
+        'KHO 07.04.2021/H1158',
+        'HFD 7.4.2021/H1158',
+        'KKO:2024:889',
+        'KKO 2024:889',
+        `${base}${dedupKko}`,
+        'KHO 2.10.1946/2489',
+        'KHO 1.10.1946/2489',
+        'KHO 20.1.2018/19',
+        'KHO 19.1.2018/19',
+      ],
+    });
+    expectTextParity(dedup);
+    const dedupItems = getDecisionTool.output.parse(dedup.structuredContent).decisions;
+    expect(dedupItems[0]).toMatchObject({
+      status: 'found',
+      selector: 'KHO 1.1.2021/H1158',
+      notice: expect.stringContaining('KHO 7.4.2021/H1158'),
+    });
+    expect(dedupItems[1]?.status === 'found' ? dedupItems[1].notice : 'unexpected').toBeUndefined();
+    expect(dedupItems[2]?.status === 'found' ? dedupItems[2].notice : 'unexpected').toBeUndefined();
+    for (const index of [3, 4, 5, 7, 9]) {
+      expect(dedupItems[index]?.status).toBe('found');
+      expect(
+        dedupItems[index]?.status === 'found' ? dedupItems[index].notice : 'unexpected',
+      ).toBeUndefined();
+    }
+    expect(dedupItems[6]).toMatchObject({
+      status: 'found',
+      notice: expect.stringContaining('KHO 1.10.1946/2489'),
+    });
+    expect(dedupItems[8]).toMatchObject({
+      status: 'found',
+      notice: expect.stringContaining('2018-01-19'),
+    });
+    // Only 4 distinct expressions fetched across 10 uncached selectors!
+    expect(http.calls).toHaveLength(4);
+
+    const sweAndLeap = await runToolContract(getDecisionTool, {
+      decisions: ['HFD 1.1.2021/H1158', 'HFD 7.4.2021/H1158'],
+      language: 'swe',
+    });
+    expectTextParity(sweAndLeap);
+    const sweItems = getDecisionTool.output.parse(sweAndLeap.structuredContent).decisions;
+    expect(sweItems[0]).toMatchObject({
+      status: 'found',
+      notice: expect.stringContaining('HFD 7.4.2021/H1158'),
+    });
+    expect(sweItems[1]?.status === 'found' ? sweItems[1].notice : 'unexpected').toBeUndefined();
+    expect(http.calls).toHaveLength(5);
+
+    const leap = await runToolContract(getDecisionTool, {
+      decisions: ['KHO 29.2.2020/H1157', 'KHO 29.2.2000/1'],
+    });
+    expectTextParity(leap);
+    expect(getDecisionTool.output.parse(leap.structuredContent).decisions).toMatchObject([
+      { status: 'not_found', stage: 'lookup' },
+      { status: 'not_found', stage: 'lookup' },
+    ]);
+    expect(http.calls).toHaveLength(7);
+  });
 });
 
 describe('Government proposal reads', () => {

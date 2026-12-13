@@ -31,7 +31,8 @@ const proposalPrefix = /^(?:HE|RP)(?=\s|$)/iu;
 const yearFirst =
   /^(?!0000)(\d{4})(?:\s*[:-]\s*|\s+)(?:(?:([A-Z](?:\s*-\s*I{1,3})?|I{1,3})(?:\s*-\s*|\s+)))?(\d+)$/u;
 const archiveIdentifier =
-  /^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/([A-Z]?\d+)$/u;
+  /^(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(?!0000)(\d{4})\/([A-Z]?\d+)$/u;
+const isoDatePattern = /^(?!0000)(\d{4})-(\d{2})-(\d{2})$/;
 const marketCourtNumber = /^([A-Z]?\d+)\/(?:(?!0000)(\d{4})|(\d{2}))$/u;
 /** First year of the Market Court collection, which bounds its two-digit published years. */
 const marketCourtStartYear = 1979;
@@ -96,16 +97,29 @@ function marketCourtYear(digits: string): string | undefined {
   return years.length === 1 ? String(years[0]) : undefined;
 }
 
+/** Parsed identity of a written decision citation or numeric ECLI. */
+export type ParsedDecisionCitation = {
+  court: DecisionCourt;
+  type: DecisionType;
+  year: string;
+  number: string;
+  ecli?: string;
+  date?: string;
+};
+
+/** Validate a Gregorian calendar date and return its canonical `YYYY-MM-DD` form. */
+function calendarDate(year: string, month: string, day: string): string | undefined {
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+  if (!days || d < 1 || d > days) return undefined;
+  return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
 /** Parse published decision numbers and numeric ECLIs into court-specific collection identities. */
-export function parseDecisionCitation(input: string):
-  | {
-      court: DecisionCourt;
-      type: DecisionType;
-      year: string;
-      number: string;
-      ecli?: string;
-    }
-  | undefined {
+export function parseDecisionCitation(input: string): ParsedDecisionCitation | undefined {
   const citation = input.trim().toUpperCase();
   const ecli = ecliPattern.exec(citation);
   if (ecli?.[2] && ecli[3]) {
@@ -119,8 +133,12 @@ export function parseDecisionCitation(input: string):
   if (!court || !identifier) return;
   if (court === 'KHO') {
     const archive = archiveIdentifier.exec(identifier);
-    if (archive?.[1] && archive[2])
-      return { court, type: 'summary_archive', year: archive[1], number: archive[2] };
+    if (archive?.[1] && archive[2] && archive[3] && archive[4]) {
+      const date = calendarDate(archive[3], archive[2], archive[1]);
+      return date
+        ? { court, type: 'summary_archive', year: archive[3], number: archive[4], date }
+        : undefined;
+    }
   }
   if (court === 'MAO') {
     const [, number, year, shortYear] = marketCourtNumber.exec(identifier) ?? [];
@@ -147,6 +165,48 @@ export function parseDecisionCitation(input: string):
     year,
     number: series ? `${series.replace(/\s+/gu, '')}-${number}` : number,
   };
+}
+
+/**
+ * Compare a requested decision identity against the document's published `<header><docNumber>`
+ * (falling back to `FRBRdate[@name="dateIssued"]` for archive dates when `<docNumber>` is absent).
+ * Returns a caller-facing notice when the published citation or archive date differs.
+ */
+export function decisionCitationNotice(
+  requested: {
+    court: DecisionCourt;
+    type: DecisionType;
+    year: string;
+    number: string;
+    date?: string | undefined;
+  },
+  published: { docNumber?: string | undefined; date?: string | undefined },
+): string | undefined {
+  if (published.docNumber) {
+    const parsed = parseDecisionCitation(published.docNumber);
+    const sameType =
+      parsed !== undefined &&
+      (parsed.type === requested.type ||
+        (requested.court === 'KHO' &&
+          requested.type === 'other_decision' &&
+          parsed.type === 'summary_archive'));
+    const matches =
+      sameType &&
+      parsed.court === requested.court &&
+      parsed.year === requested.year &&
+      parsed.number === requested.number &&
+      (!requested.date || !parsed.date || parsed.date === requested.date);
+    return matches ? undefined : `Finlex publishes this expression as ${published.docNumber}.`;
+  }
+  if (requested.date && published.date) {
+    const match = isoDatePattern.exec(published.date);
+    const publishedDate =
+      match?.[1] && match[2] && match[3] ? calendarDate(match[1], match[2], match[3]) : undefined;
+    if (publishedDate && publishedDate !== requested.date) {
+      return `Finlex records this expression with issue date ${publishedDate}.`;
+    }
+  }
+  return undefined;
 }
 
 /** Parse a compact or written address and normalize section/chapter letter suffixes. */

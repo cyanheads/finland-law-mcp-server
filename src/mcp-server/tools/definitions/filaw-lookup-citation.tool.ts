@@ -5,7 +5,9 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import type { Element } from '@xmldom/xmldom';
 import {
+  decisionCitationNotice,
   isDecisionCitation,
   isProposalCitation,
   parseDecisionCitation,
@@ -17,8 +19,10 @@ import {
   credit,
   decisionSummary,
   documentTitle,
+  publishedDecisionNumber,
 } from '../../../services/finlex/document-metadata.js';
 import { resolveStatute } from '../../../services/finlex/identity.js';
+import { expressionKey } from '../../../services/finlex/routes.js';
 import {
   decisionSlug,
   inputLanguage,
@@ -45,6 +49,10 @@ const result = z
         provision_input: citationProvisionInput
           .optional()
           .describe('Input for filaw_get_provision when a provision address was cited.'),
+        notice: z
+          .string()
+          .optional()
+          .describe('Difference between the citation and the published decision number or date.'),
       })
       .describe('Citation resolved to one Finlex document.'),
     z
@@ -75,6 +83,7 @@ async function lookup(
   citation: string,
   language: Language,
   signal: AbortSignal,
+  fetchDocument: (path: string) => Promise<Element | undefined>,
 ): Promise<z.infer<typeof result>> {
   const text = citation.trim();
   const miss = (stage: 'parse' | 'lookup', guidance: string) =>
@@ -86,11 +95,12 @@ async function lookup(
     const slug = id && decisionSlug(id.court, id.type);
     if (!id || !slug) return miss('parse', decisionGuidance);
     const path = `/akn/fi/doc/${slug}/${id.year}/${id.number}/${language}@`;
-    const doc = await getDocument(path, signal);
+    const doc = await fetchDocument(path);
     if (!doc)
       return miss('lookup', `${decisionGuidance} You can also try language ${otherLanguage}.`);
-    const { ecli, uri, number } = decisionSummary(doc);
+    const { ecli, uri, number, date } = decisionSummary(doc);
     if (id.ecli && ecli && ecli.toUpperCase() !== id.ecli) return miss('lookup', decisionGuidance);
+    const notice = decisionCitationNotice(id, { docNumber: publishedDecisionNumber(doc), date });
     const title = documentTitle(doc);
     return {
       citation,
@@ -100,6 +110,7 @@ async function lookup(
       uri,
       ...(title && { title }),
       ...(ecli && { ecli }),
+      ...(notice && { notice }),
     };
   }
 
@@ -107,7 +118,7 @@ async function lookup(
     const id = parseProposalCitation(text);
     if (!id) return miss('parse', proposalGuidance);
     const path = `/akn/fi/doc/${proposalSlug}/${id.year}/${id.number}/${language}@`;
-    const doc = await getDocument(path, signal);
+    const doc = await fetchDocument(path);
     if (!doc)
       return miss('lookup', `${proposalGuidance} You can also try language ${otherLanguage}.`);
     const title = documentTitle(doc);
@@ -202,12 +213,21 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
   ],
   async handler(input, ctx) {
     const { selected, continuation } = readBatch(input.citations, 25);
+    const pendingDocuments = new Map<string, Promise<Element | undefined>>();
+    const fetchDocument = (path: string) => {
+      const key = expressionKey(path);
+      const active = pendingDocuments.get(key);
+      if (active) return active;
+      const promise = getDocument(path, ctx.signal);
+      pendingDocuments.set(key, promise);
+      return promise;
+    };
     const unique = new Map<string, Promise<z.infer<typeof result>>>();
     const results = await Promise.all(
       selected.map((citation) => {
         const active = unique.get(citation);
         if (active) return active;
-        const pending = lookup(citation, input.language, ctx.signal);
+        const pending = lookup(citation, input.language, ctx.signal, fetchDocument);
         unique.set(citation, pending);
         return pending;
       }),

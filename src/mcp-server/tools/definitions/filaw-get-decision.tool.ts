@@ -6,6 +6,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
 import {
+  decisionCitationNotice,
   parseDecisionCitation,
   parseNumberYear,
   parseProvisionList,
@@ -16,10 +17,12 @@ import {
   credit,
   decisionSummary,
   decisionSummarySchema,
+  publishedDecisionNumber,
 } from '../../../services/finlex/document-metadata.js';
 import {
   decisionExpression,
   documentPath,
+  expressionKey,
   seriesDecisionNumber,
 } from '../../../services/finlex/routes.js';
 import {
@@ -238,7 +241,9 @@ export const getDecisionTool = tool('filaw_get_decision', {
                 notice: z
                   .string()
                   .optional()
-                  .describe('Coverage limitation for a historical decision.'),
+                  .describe(
+                    'Coverage limitation for a historical decision or a difference between the citation and published decision number or date.',
+                  ),
               })
               .describe('Published decision and its selected sections.'),
           ])
@@ -281,7 +286,7 @@ export const getDecisionTool = tool('filaw_get_decision', {
     const prepared = selected.map((selector) => {
       if (typeof selector === 'string') {
         const expression = decisionExpression(selector);
-        if (expression) return { selector, ...expression, ecli: undefined };
+        if (expression) return { selector, ...expression, ecli: undefined, requested: undefined };
       }
       const parsed = typeof selector === 'string' ? parseDecisionCitation(selector) : selector;
       if (!parsed) return { selector };
@@ -307,8 +312,24 @@ export const getDecisionTool = tool('filaw_get_decision', {
         path,
         language,
         ecli: 'ecli' in parsed ? parsed.ecli : undefined,
+        requested: {
+          court: parsed.court,
+          type,
+          year: String(parsed.year),
+          number: parsed.number,
+          date: 'date' in parsed ? parsed.date : undefined,
+        },
       };
     });
+    const pending = new Map<string, Promise<Element | undefined>>();
+    const fetchDocument = (path: string) => {
+      const key = expressionKey(path);
+      const active = pending.get(key);
+      if (active) return active;
+      const promise = getDocument(path, ctx.signal);
+      pending.set(key, promise);
+      return promise;
+    };
     const results = await Promise.all(
       prepared.map(async (item) => {
         const { selector } = item;
@@ -324,7 +345,7 @@ export const getDecisionTool = tool('filaw_get_decision', {
         });
         if (item.reason) return { ...miss('parse'), reason: item.reason, guidance: item.guidance };
         if (!item.path) return miss('parse');
-        const root = await getDocument(item.path, ctx.signal);
+        const root = await fetchDocument(item.path);
         if (!root) return miss('lookup');
         const summary = decisionSummary(root);
         if (item.ecli && summary.ecli && summary.ecli.toUpperCase() !== item.ecli)
@@ -341,6 +362,18 @@ export const getDecisionTool = tool('filaw_get_decision', {
           item.type === 'precedent' &&
           Number(item.year) < 1980 &&
           !published.some((p) => p.name === 'decision' || p.name === 'motivation');
+        const mismatch = item.requested
+          ? decisionCitationNotice(item.requested, {
+              docNumber: publishedDecisionNumber(root),
+              date: summary.date,
+            })
+          : undefined;
+        const notices = [
+          ...(mismatch ? [mismatch] : []),
+          ...(limited
+            ? ['Finlex publishes a heading or short summary for this historical record.']
+            : []),
+        ];
         return {
           ...summary,
           status: 'found' as const,
@@ -352,9 +385,7 @@ export const getDecisionTool = tool('filaw_get_decision', {
           missing_sections: (sections ?? []).filter(
             (name) => !published.some((row) => row.name === name),
           ),
-          notice: limited
-            ? 'Finlex publishes a heading or short summary for this historical record.'
-            : undefined,
+          notice: notices.length > 0 ? notices.join(' ') : undefined,
         };
       }),
     );

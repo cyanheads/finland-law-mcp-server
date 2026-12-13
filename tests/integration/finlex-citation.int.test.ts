@@ -366,25 +366,31 @@ describe('Finlex reference and citation contracts', () => {
     }
   });
   it.each([
-    ['KKO:1930-II-255', 'KKO', 'precedent', '1930', 'II-255'],
-    ['KKO:1981-II-81', 'KKO', 'precedent', '1981', 'II-81'],
-    ['KKO:1986-II-6', 'KKO', 'precedent', '1986', 'II-6'],
-    ['KHO 1960 I 2', 'KHO', 'precedent', '1960', 'I-2'],
-    ['KHO:1950-II-367', 'KHO', 'precedent', '1950', 'II-367'],
-    ['KHO:1985-A-II-80', 'KHO', 'precedent', '1985', 'A-II-80'],
-    ['KHO:1995-A-1', 'KHO', 'precedent', '1995', 'A-1'],
-    ['KKO 16/2024', 'KKO', 'other_decision', '2024', '16'],
-    ['KHO 1.10.1946/2489', 'KHO', 'summary_archive', '1946', '2489'],
-    ['TT 2025:1', 'TT', 'decision', '2025', '1'],
-    ['MAO:1/2025', 'MAO', 'decision', '2025', '1'],
-    ['KHO 7.4.2021/H1157', 'KHO', 'summary_archive', '2021', 'H1157'],
-    ['MAO:H244/2021', 'MAO', 'decision', '2021', 'H244'],
-    ['MAO:H19/2021', 'MAO', 'decision', '2021', 'H19'],
-    ['MAO:19/21', 'MAO', 'decision', '2021', '19'],
-    ['MAO:8/20', 'MAO', 'decision', '2020', '8'],
-    ['MAO:3/00', 'MAO', 'decision', '2000', '3'],
-  ])('parses the published decision number %s', (citation, court, type, year, number) => {
-    expect(parseDecisionCitation(citation)).toEqual({ court, type, year, number });
+    ['KKO:1930-II-255', 'KKO', 'precedent', '1930', 'II-255', undefined],
+    ['KKO:1981-II-81', 'KKO', 'precedent', '1981', 'II-81', undefined],
+    ['KKO:1986-II-6', 'KKO', 'precedent', '1986', 'II-6', undefined],
+    ['KHO 1960 I 2', 'KHO', 'precedent', '1960', 'I-2', undefined],
+    ['KHO:1950-II-367', 'KHO', 'precedent', '1950', 'II-367', undefined],
+    ['KHO:1985-A-II-80', 'KHO', 'precedent', '1985', 'A-II-80', undefined],
+    ['KHO:1995-A-1', 'KHO', 'precedent', '1995', 'A-1', undefined],
+    ['KKO 16/2024', 'KKO', 'other_decision', '2024', '16', undefined],
+    ['KHO 1.10.1946/2489', 'KHO', 'summary_archive', '1946', '2489', '1946-10-01'],
+    ['TT 2025:1', 'TT', 'decision', '2025', '1', undefined],
+    ['MAO:1/2025', 'MAO', 'decision', '2025', '1', undefined],
+    ['KHO 7.4.2021/H1157', 'KHO', 'summary_archive', '2021', 'H1157', '2021-04-07'],
+    ['MAO:H244/2021', 'MAO', 'decision', '2021', 'H244', undefined],
+    ['MAO:H19/2021', 'MAO', 'decision', '2021', 'H19', undefined],
+    ['MAO:19/21', 'MAO', 'decision', '2021', '19', undefined],
+    ['MAO:8/20', 'MAO', 'decision', '2020', '8', undefined],
+    ['MAO:3/00', 'MAO', 'decision', '2000', '3', undefined],
+  ])('parses the published decision number %s', (citation, court, type, year, number, date) => {
+    expect(parseDecisionCitation(citation)).toEqual({
+      court,
+      type,
+      year,
+      number,
+      ...(date && { date }),
+    });
   });
 
   // A two-digit Market Court year is read against today's date, so each row sets the virtual clock
@@ -421,6 +427,53 @@ describe('Finlex reference and citation contracts', () => {
     'TT H1/2025',
     'ECLI:FI:KHO:2021:H1157',
   ])('refuses the malformed or unpublished decision number %s', (citation) => {
+    expect(parseDecisionCitation(citation)).toBeUndefined();
+  });
+
+  it('characterizes valid decision aliases, leap dates, and legacy series in parseDecisionCitation', () => {
+    expect(parseDecisionCitation('HD 16/2024')).toMatchObject({
+      court: 'KKO',
+      type: 'other_decision',
+      year: '2024',
+      number: '16',
+    });
+    expect(parseDecisionCitation('HFD:2024:100')).toMatchObject({
+      court: 'KHO',
+      type: 'precedent',
+      year: '2024',
+      number: '100',
+    });
+    expect(parseDecisionCitation('HFD 7.4.2021/H1157')).toMatchObject({
+      court: 'KHO',
+      type: 'summary_archive',
+      year: '2021',
+      number: 'H1157',
+    });
+    expect(parseDecisionCitation('KHO 29.2.2020/H1157')).toMatchObject({
+      court: 'KHO',
+      type: 'summary_archive',
+      year: '2020',
+      number: 'H1157',
+    });
+    expect(parseDecisionCitation('KHO 29.2.2000/1')).toMatchObject({
+      court: 'KHO',
+      type: 'summary_archive',
+      year: '2000',
+      number: '1',
+    });
+    expect(parseDecisionCitation('MAO:19/2021')).toEqual(parseDecisionCitation('MAO:19/21'));
+    expect(parseDecisionCitation('KHO 1960 I 2')).toEqual(parseDecisionCitation('KHO:1960-I-2'));
+    expect(parseDecisionCitation('KKO 2024:12')).toEqual(parseDecisionCitation('KKO:2024:12'));
+  });
+
+  it.each([
+    'KHO 31.2.2021/H1157',
+    'HFD 31.2.2021/H1157',
+    'KHO 29.2.2021/H1157',
+    'HFD 29.2.2021/H1157',
+    'KHO 31.4.2021/H1157',
+    'KHO 29.2.1900/1',
+  ])('rejects impossible calendar date %s at parse time', (citation) => {
     expect(parseDecisionCitation(citation)).toBeUndefined();
   });
 
@@ -777,6 +830,247 @@ describe('Finlex reference and citation contracts', () => {
     });
     expect(JSON.stringify(empty.content)).toContain('citations');
   });
+
+  it('rejects impossible KHO/HFD archive dates with zero Finlex requests and emits date-mismatch notices', async () => {
+    const h1158Fin =
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1158/fin@';
+    const h1158Swe =
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1158/swe@';
+    const num1946 = '/akn/fi/judgment/supreme-administrative-court-decision-summary/1946/2490/fin@';
+    const sparse2018 = '/akn/fi/judgment/supreme-administrative-court-decision-summary/2018/3/fin@';
+    const leap2020 = `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2020/H1157/fin@`;
+    const leap2000 = `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2000/1/fin@`;
+    const http = stubFinlex([
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2021/H1158/fin@`,
+        respond: new Response(
+          document(h1158Fin, '<header><docNumber>KHO 7.4.2021/H1158</docNumber></header>', {
+            work: '<FRBRdate name="dateIssued" date="2021-04-07"/>',
+          }),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2021/H1158/swe@`,
+        respond: new Response(
+          document(h1158Swe, '<header><docNumber>HFD 7.4.2021/H1158</docNumber></header>', {
+            work: '<FRBRdate name="dateIssued" date="2021-04-07"/>',
+          }),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/1946/2490/fin@`,
+        respond: new Response(
+          document(num1946, '<header><docNumber>KHO 1.10.1946/2490</docNumber></header>', {
+            work: '<FRBRdate name="dateIssued" date="1946-10-01"/>',
+          }),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-decision-summary/2018/3/fin@`,
+        respond: new Response(
+          document(sparse2018, '', {
+            work: '<FRBRdate name="dateIssued" date="2018-01-04"/>',
+          }),
+        ),
+      },
+      { match: leap2020, respond: new Response(null, { status: 404 }) },
+      { match: leap2000, respond: new Response(null, { status: 404 }) },
+    ]);
+    try {
+      const invalidRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          'KHO 31.2.2021/H1157',
+          'HFD 31.2.2021/H1157',
+          'KHO 29.2.2021/H1157',
+          'KHO 31.4.2021/H1157',
+          'KHO 29.2.1900/1',
+        ],
+      });
+      expectTextParity(invalidRun);
+      expect(http.calls).toHaveLength(0);
+      expect(lookupCitationTool.output.parse(invalidRun.structuredContent).results).toMatchObject(
+        Array.from({ length: 5 }, () => ({ status: 'not_found', found: false, stage: 'parse' })),
+      );
+
+      const finRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          'KHO 1.1.2021/H1158',
+          'HFD 1.1.2021/H1158',
+          'KHO 07.04.2021/H1158',
+          'KHO 7.4.2021/H1158',
+          'HFD 7.4.2021/H1158',
+          'KHO 2.10.1946/2490',
+          'KHO 1.10.1946/2490',
+          'KHO 5.1.2018/3',
+          'KHO 4.1.2018/3',
+          'KHO 29.2.2020/H1157',
+          'KHO 29.2.2000/1',
+        ],
+      });
+      expectTextParity(finRun);
+      const finResults = lookupCitationTool.output.parse(finRun.structuredContent).results;
+      expect(finResults[0]).toMatchObject({
+        status: 'found',
+        number: 'KHO 7.4.2021/H1158',
+        notice: expect.stringContaining('KHO 7.4.2021/H1158'),
+      });
+      expect(finResults[1]).toMatchObject({
+        status: 'found',
+        number: 'KHO 7.4.2021/H1158',
+        notice: expect.stringContaining('KHO 7.4.2021/H1158'),
+      });
+      for (const index of [2, 3, 4, 6, 8]) {
+        const row = finResults[index];
+        expect(row?.status).toBe('found');
+        expect(row?.status === 'found' ? row.notice : undefined).toBeUndefined();
+      }
+      expect(finResults[5]).toMatchObject({
+        status: 'found',
+        number: 'KHO 1.10.1946/2490',
+        notice: expect.stringContaining('KHO 1.10.1946/2490'),
+      });
+      expect(finResults[7]).toMatchObject({
+        status: 'found',
+        notice: expect.stringContaining('2018-01-04'),
+      });
+      expect(finResults[9]).toMatchObject({ status: 'not_found', stage: 'lookup' });
+      expect(finResults[10]).toMatchObject({ status: 'not_found', stage: 'lookup' });
+      // 3 distinct found docs + 2 leap-year 404 lookups (no duplicate fetches for H1158/2490/3).
+      expect(http.calls).toHaveLength(5);
+
+      const sweRun = await runToolContract(lookupCitationTool, {
+        citations: ['HFD 1.1.2021/H1158', 'HFD 7.4.2021/H1158', 'KHO 7.4.2021/H1158'],
+        language: 'swe',
+      });
+      expectTextParity(sweRun);
+      const sweResults = lookupCitationTool.output.parse(sweRun.structuredContent).results;
+      expect(sweResults[0]).toMatchObject({
+        status: 'found',
+        number: 'HFD 7.4.2021/H1158',
+        notice: expect.stringContaining('HFD 7.4.2021/H1158'),
+      });
+      expect(sweResults[1]?.status === 'found' ? sweResults[1].notice : undefined).toBeUndefined();
+      expect(sweResults[2]?.status === 'found' ? sweResults[2].notice : undefined).toBeUndefined();
+      expect(http.calls).toHaveLength(6);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('attaches a mismatch notice when published decision docNumber differs from written citation', async () => {
+    const kko275 = '/akn/fi/judgment/supreme-court-other-decision/2023/275/fin@';
+    const kko24 = '/akn/fi/judgment/supreme-court-other-decision/2026/24/fin@';
+    const kko16 = '/akn/fi/judgment/supreme-court-other-decision/2024/16/fin@';
+    const kko2024Swe = '/akn/fi/judgment/supreme-court-precedent/2024/812/swe@';
+    const kko2024Fin = '/akn/fi/judgment/supreme-court-precedent/2024/12/fin@';
+    const kho1960 = '/akn/fi/judgment/supreme-administrative-court-precedent/1960/I-2/fin@';
+    const mao2021 = '/akn/fi/judgment/market-court-decision/2021/719/fin@';
+    const noDocNum = '/akn/fi/judgment/supreme-court-other-decision/2024/991/fin@';
+    const http = stubFinlex([
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2023/275/fin@`,
+        respond: new Response(
+          document(kko275, '<header><docNumber>KKO 275/2026</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2026/24/fin@`,
+        respond: new Response(
+          document(kko24, '<header><docNumber>KKO 1068 6086/2026</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/16/fin@`,
+        respond: new Response(
+          document(kko16, '<header><docNumber>KKO 16/2024</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/2024/12/fin@`,
+        respond: new Response(
+          document(kko2024Fin, '<header><docNumber>KKO:2024:12</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/2024/812/swe@`,
+        respond: new Response(
+          document(kko2024Swe, '<header><docNumber>HD:2024:812</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-precedent/1960/I-2/fin@`,
+        respond: new Response(
+          document(kho1960, '<header><docNumber>KHO:1960-I-2</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/market-court-decision/2021/719/fin@`,
+        respond: new Response(
+          document(mao2021, '<header><docNumber>MAO:719/21</docNumber></header>'),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/991/fin@`,
+        respond: expression(noDocNum),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2026/275/fin@`,
+        respond: new Response(null, { status: 404 }),
+      },
+    ]);
+    try {
+      const finRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          'KKO 275/2023',
+          'HD 275/2023',
+          'KKO 24/2026',
+          'KKO 275/2026',
+          'KKO 1068 6086/2026',
+          'KKO 16/2024',
+          'HD 16/2024',
+          'KKO 2024:12',
+          'MAO:719/2021',
+          'KHO 1960 I 2',
+          'KKO 991/2024',
+        ],
+      });
+      expectTextParity(finRun);
+      const finResults = lookupCitationTool.output.parse(finRun.structuredContent).results;
+      expect(finResults[0]).toMatchObject({
+        status: 'found',
+        number: 'KKO 275/2026',
+        notice: expect.stringContaining('KKO 275/2026'),
+      });
+      expect(finResults[1]).toMatchObject({
+        status: 'found',
+        number: 'KKO 275/2026',
+        notice: expect.stringContaining('KKO 275/2026'),
+      });
+      expect(finResults[2]).toMatchObject({
+        status: 'found',
+        number: 'KKO 1068 6086/2026',
+        notice: expect.stringContaining('KKO 1068 6086/2026'),
+      });
+      expect(finResults[3]).toMatchObject({ status: 'not_found', found: false, stage: 'lookup' });
+      expect(finResults[4]).toMatchObject({ status: 'not_found', found: false, stage: 'parse' });
+      for (const index of [5, 6, 7, 8, 9, 10]) {
+        const row = finResults[index];
+        expect(row?.status).toBe('found');
+        expect(row?.status === 'found' ? row.notice : undefined).toBeUndefined();
+      }
+
+      const sweRun = await runToolContract(lookupCitationTool, {
+        citations: ['KKO:2024:812'],
+        language: 'swe',
+      });
+      expectTextParity(sweRun);
+      const sweResults = lookupCitationTool.output.parse(sweRun.structuredContent).results;
+      expect(sweResults[0]).toMatchObject({ status: 'found', number: 'KKO:2024:812' });
+      expect(sweResults[0]?.status === 'found' ? sweResults[0].notice : undefined).toBeUndefined();
+    } finally {
+      http.restore();
+    }
+  });
 });
 
 describe('decision identifier scan timing', () => {
@@ -795,6 +1089,16 @@ describe('decision identifier scan timing', () => {
     ['a Market Court year', (n) => `MAO:1/${'2'.repeat(n)}`, parseDecisionCitation],
     ['Market Court repeated letters', (n) => `MAO:${'H'.repeat(n)}1/2021`, parseDecisionCitation],
     ['a KHO archive number', (n) => `KHO 7.4.2021/H${'1'.repeat(n)}x`, parseDecisionCitation],
+    [
+      'a KHO impossible archive date',
+      (n) => `KHO 31.2.2021/H${'1'.repeat(n)}`,
+      parseDecisionCitation,
+    ],
+    [
+      'a KHO archive repeated dots',
+      (n) => `KHO ${'1.'.repeat(n / 2)}2021/1`,
+      parseDecisionCitation,
+    ],
     ['a citation long line', (n) => `MAO:H${'§1 x'.repeat(n / 4)}\ny`, parseDecisionCitation],
     ['citation line breaks', (n) => `MAO:1${'  \r\n'.repeat(n / 4)}/21`, parseDecisionCitation],
   ])('scans %s in linear time', (_, make, scan) => expectLinearScan(make, scan), 0);
