@@ -1,6 +1,6 @@
 # finland-law-mcp-server - Directory Structure
 
-Generated on: 2026-12-07 17:20:13
+Generated on: 2026-12-25 08:11:10
 
 ```text
 finland-law-mcp-server/
@@ -214,6 +214,7 @@ finland-law-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
