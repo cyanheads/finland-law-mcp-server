@@ -10,10 +10,12 @@ import { readBatch } from './read-batch.js';
 import {
   address,
   commencementBlocks,
+  editorialNotes,
   evidence,
   identityFields,
   issues,
   provisionSelector,
+  provisionSelectorInput,
   selection,
   snapshotVariants,
   statuteJson,
@@ -23,12 +25,12 @@ import {
 export const filawGetProvision = tool('filaw_get_provision', {
   title: 'Read Finnish Statute Provisions',
   description:
-    'Read up to ten provision addresses of one Finnish statute. Use an effective date, an exact consolidated adoption label, or as_enacted for original Statute Book text. Dated results show missing evidence and future changes. Use filaw_get_statute for chapter and section identifiers or filaw_list_amendments for amendment history.',
+    'Read up to ten provision addresses of one Finnish statute. Use an effective date, an exact consolidated adoption label, or as_enacted for original Statute Book text. Dated results show missing evidence and future changes. Use filaw_get_statute for chapter and section identifiers or annexes (liite/bilaga), or filaw_list_amendments for amendment history.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...selection,
     provisions: z
-      .array(provisionSelector)
+      .array(provisionSelectorInput)
       .min(1)
       .describe(
         'Addresses such as 21:1, 7 luku 3 § 2 mom. 1 kohta, or 3 a §. Processes the first ten and returns the rest in deferred. Repeats remain in input order.',
@@ -67,6 +69,7 @@ export const filawGetProvision = tool('filaw_get_provision', {
             candidates: z.array(address).optional().describe('Matching addresses if ambiguous.'),
             heading: z.string().optional().describe('Resolved provision heading.'),
             snapshot_variants: snapshotVariants,
+            editorial_notes: editorialNotes,
             guidance: z.string().optional().describe('Next step for an address miss or ambiguity.'),
             snapshot_wording: z
               .string()

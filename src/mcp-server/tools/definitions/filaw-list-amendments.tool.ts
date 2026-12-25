@@ -7,7 +7,14 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { listAmendments } from '@/services/finlex/statutes.js';
 import { inputLanguage } from '@/services/finlex/vocabulary.js';
-import { day, missFields, provisionSelector, statute, statuteJson } from './statute-schemas.js';
+import { blankAsUndefined, blankNumber } from './input-helpers.js';
+import {
+  day,
+  missFields,
+  provisionSelectorInput,
+  statute,
+  statuteJson,
+} from './statute-schemas.js';
 
 const amendmentStatus = z
   .enum(['adopted', 'in_force', 'expired', 'unknown'])
@@ -24,24 +31,18 @@ export const filawListAmendments = tool('filaw_list_amendments', {
   input: z.object({
     statute,
     language: inputLanguage,
-    provision: provisionSelector
-      .optional()
-      .describe(
-        'Match a section such as 7:3 or 7 luku 3 § in Finlex editorial notes. Include the chapter for an ambiguous section. Subsections and items are not accepted.',
-      ),
-    effective_from: day.optional().describe('Earliest recorded commencement date, inclusive.'),
-    effective_to: day.optional().describe('Latest recorded commencement date, inclusive.'),
-    status: z
-      .union([z.literal(''), amendmentStatus])
-      .optional()
-      .describe('Filter by current status.'),
-    limit: z.number().int().positive().default(25).describe('Page size, reduced to 100 if larger.'),
-    offset: z
-      .number()
-      .int()
-      .nonnegative()
-      .default(0)
-      .describe('Zero-based offset after filtering.'),
+    provision: blankAsUndefined(provisionSelectorInput.optional()).describe(
+      'Match a section such as 7:3 or 7 luku 3 § in Finlex editorial notes. Include the chapter for an ambiguous section. Subsections and items are not accepted.',
+    ),
+    effective_from: day.describe('Earliest recorded commencement date, inclusive.'),
+    effective_to: day.describe('Latest recorded commencement date, inclusive.'),
+    status: blankAsUndefined(amendmentStatus.optional()).describe('Filter by current status.'),
+    limit: blankNumber(z.number().int().positive().default(25)).describe(
+      'Page size, reduced to 100 if larger.',
+    ),
+    offset: blankNumber(z.number().int().nonnegative().default(0)).describe(
+      'Zero-based offset after filtering.',
+    ),
   }),
   output: z.object({
     ...missFields,
@@ -52,6 +53,10 @@ export const filawListAmendments = tool('filaw_list_amendments', {
       .string()
       .optional()
       .describe('Latest consolidated Finlex expression used as evidence.'),
+    page_url: z
+      .string()
+      .optional()
+      .describe('Human-readable finlex.fi web page URL for this consolidated statute.'),
     first_served_version: z
       .string()
       .optional()
@@ -62,6 +67,12 @@ export const filawListAmendments = tool('filaw_list_amendments', {
           .object({
             act: z.string().describe('Amending act number/year.'),
             uri: z.string().describe('Amending act Statute Book URI.'),
+            page_url: z
+              .string()
+              .optional()
+              .describe(
+                'Human-readable finlex.fi web page URL for this amending act in the Statute Book.',
+              ),
             served_version: z
               .string()
               .optional()

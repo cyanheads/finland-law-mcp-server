@@ -6,9 +6,11 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getStatute } from '@/services/finlex/statutes.js';
+import { blankAsUndefined, blankBoolean, blankStringArray } from './input-helpers.js';
 import {
   address,
   commencementBlocks,
+  editorialNotes,
   evidence,
   identityFields,
   issues,
@@ -35,33 +37,96 @@ const outline = {
 const section = z
   .object({
     ...outline,
+    editorial_notes: editorialNotes,
     address: address.optional().describe('Section address for filaw_get_provision.'),
   })
   .describe('Section in the statute outline.');
 
-/** Read a statute outline, a selected chapter, or published commencement provisions. */
+const annex = z
+  .object({
+    selector: z
+      .string()
+      .describe('Positional annex selector for filaw_get_statute part (such as attachment_1).'),
+    path: z.string().optional().describe('Stable structural path when present in Finlex XML.'),
+    heading: z.string().optional().describe('Finlex annex heading, when present.'),
+    state: z
+      .enum(['effective', 'future', 'absent', 'repealed', 'snapshot', 'unresolved'])
+      .optional()
+      .describe('Date or snapshot status. Omitted on outline: "chapters".'),
+    in_force_wording: z
+      .string()
+      .optional()
+      .describe('Annex wording established as in force on the requested date.'),
+    wording: z
+      .string()
+      .optional()
+      .describe('Annex wording on exact-version, as-enacted, or repealed reads.'),
+    snapshot_wording: z
+      .string()
+      .optional()
+      .describe(
+        'Observed annex wording in the selected source snapshot when dated resolution is unresolved, embeds inline prior wording, or differs from established in-force wording.',
+      ),
+    prior_wording: z
+      .array(
+        z
+          .object({
+            note: z.string().describe('Finlex authorial note introducing the prior wording.'),
+            wording: z.string().describe('Prior annex wording in Markdown.'),
+            path: z
+              .string()
+              .optional()
+              .describe('Stable structural path of the prior-wording attachment.'),
+          })
+          .describe('Prior-wording annex sibling attached by a Finlex authorial note.'),
+      )
+      .min(1)
+      .optional()
+      .describe('Prior-wording annex siblings separated from the current annex.'),
+    editorial_notes: z
+      .array(z.string())
+      .min(1)
+      .optional()
+      .describe(
+        'Finlex editorial remarks attached to this annex, rendered in Markdown with source links preserved; editorial metadata, not statutory text.',
+      ),
+    media_links: z
+      .array(
+        z
+          .object({
+            label: z.string().describe('Link label from Finlex XML.'),
+            url: z.string().describe('Resolved Finlex media URL.'),
+          })
+          .describe('Resolved Finlex media attachment link such as a PDF annex.'),
+      )
+      .min(1)
+      .optional()
+      .describe('Resolved Finlex media links inside the annex, such as PDF-only annexes.'),
+    evidence: evidence.optional().describe('Commencement and expression evidence.'),
+    unresolved: issues.optional().describe('Paths and reasons left unresolved.'),
+  })
+  .describe('Annex (liite/bilaga) in the statute outline or selected annex read.');
+
+/** Read a statute outline, a selected chapter, annex, or published commencement provisions. */
 export const filawGetStatute = tool('filaw_get_statute', {
   title: 'Read Finnish Statute',
   description:
-    'Read a Finnish statute outline with metadata, one chapter with its wording, or published entry-into-force provisions. Use filaw_get_provision for individual addresses. Select as_enacted for original Statute Book text or an exact version for adopted snapshot wording.',
+    'Read a Finnish statute outline with metadata, one chapter or structural part with its wording, an annex (liite/bilaga), or published entry-into-force provisions. For large statutes, start with outline: "chapters" to inspect chapter and part summaries quickly without dating every section, then read a specific chapter or path via part. Use filaw_get_provision for individual section addresses. Select as_enacted for original Statute Book text or an exact version for adopted snapshot wording.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...selection,
-    include_evidence: z
-      .boolean()
-      .optional()
-      .describe('Include per-section evidence in an outline. Chapter reads always include it.'),
-    part: z
-      .string()
-      .trim()
-      .optional()
-      .describe('Chapter such as 7 luku, or entry_into_force. Omit for the outline.'),
-    commencement_labels: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'Adoption labels such as 20251390 to select specific blocks when part is entry_into_force. Blank entries are ignored; omit for all blocks.',
-      ),
+    outline: blankAsUndefined(z.enum(['sections', 'chapters']).default('sections')).describe(
+      'Outline detail when part is omitted: "sections" (default) lists and dates every section; "chapters" returns chapter and chapterless-part summaries with section counts and ranges without fetching older versions or decree titles.',
+    ),
+    include_evidence: blankBoolean(z.boolean().optional()).describe(
+      'Include per-section evidence in a sections outline. Chapter and annex reads always include it. Incompatible with outline: "chapters".',
+    ),
+    part: blankAsUndefined(z.string().trim().optional()).describe(
+      'Chapter (7 luku, 7 kap.), structural path from the outline (part_3__chp_1, chp_7, part_4, body), annex (liite 1, bilaga 1, bare liite/bilaga when sole annex, or attachment_1), or entry_into_force. Omit for the outline.',
+    ),
+    commencement_labels: blankStringArray(z.array(z.string()).optional()).describe(
+      'Adoption labels such as 20251390 to select specific blocks when part is entry_into_force. Blank entries are ignored; omit for all blocks.',
+    ),
   }),
   output: z.object({
     ...identityFields,
@@ -69,7 +134,10 @@ export const filawGetStatute = tool('filaw_get_statute', {
     status: z
       .enum(['found', 'not_found', 'ambiguous', 'part_not_found', 'title_only'])
       .describe('Statute and part resolution outcome.'),
-    part: z.string().optional().describe('Requested chapter or entry_into_force, when supplied.'),
+    part: z
+      .string()
+      .optional()
+      .describe('Requested chapter, structural path, annex, or entry_into_force, when supplied.'),
     type: z.string().optional().describe('Finlex statute type.'),
     administrative_branch: z.string().optional().describe('Finlex administrative branch.'),
     is_in_force: z.boolean().optional().describe('Current Finlex in-force flag.'),
@@ -141,13 +209,37 @@ export const filawGetStatute = tool('filaw_get_statute', {
           .object({
             ...outline,
             number: z.string().optional().describe('Chapter identifier.'),
-            sections: z.array(section).describe('Sections within the chapter.'),
+            section_count: z
+              .number()
+              .int()
+              .nonnegative()
+              .optional()
+              .describe('Logical section count in this chapter or part on outline: "chapters".'),
+            first_section: z
+              .string()
+              .optional()
+              .describe('First section identifier in this chapter or part on outline: "chapters".'),
+            last_section: z
+              .string()
+              .optional()
+              .describe('Last section identifier in this chapter or part on outline: "chapters".'),
+            sections: z
+              .array(section)
+              .optional()
+              .describe('Sections within the chapter or part; omitted on outline: "chapters".'),
           })
-          .describe('One chapter and its sections.'),
+          .describe('One chapter or chapterless part summary or read.'),
       )
       .optional()
-      .describe('Chapter outline.'),
+      .describe('Chapter and structural-part outline or selected read.'),
     sections: z.array(section).optional().describe('Sections outside numbered chapters.'),
+    annexes: z
+      .array(annex)
+      .min(1)
+      .optional()
+      .describe(
+        'Annexes (liitteet/bilagor) listed on outlines or returned for an annex part read.',
+      ),
     unnumbered_text: z
       .string()
       .optional()
@@ -218,8 +310,17 @@ export const filawGetStatute = tool('filaw_get_statute', {
     {
       reason: 'invalid_statute_part',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The part selector is not a recognized chapter or commencement selector.',
-      recovery: 'Select a chapter such as 7 luku or use entry_into_force.',
+      when: 'The part selector is not a recognized chapter, structural path, annex, or commencement selector.',
+      recovery:
+        'Select a chapter (7 luku), structural path (part_3__chp_1, chp_7, part_4), annex (liite 1, bilaga 1, liite, attachment_1), or entry_into_force.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'chapters_outline_incompatible',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'outline: "chapters" is combined with part, include_evidence: true, or an explicit asof date.',
+      recovery:
+        'Omit part, include_evidence, and asof when using outline: "chapters", or use outline: "sections" for dated or part reads.',
       thrownBy: 'service',
     },
     {
