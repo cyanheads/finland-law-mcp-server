@@ -271,6 +271,20 @@ describe('Decision reads', () => {
     expect(http.calls).toHaveLength(4);
   });
 
+  // Grounded in live Finlex XML captures for MAO 2021 (H244, 19, H19) and KHO 2021 (H1696, H1157).
+  const letterSeriesXml = {
+    maoH244:
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/market-court-decision/2021/H244/!main"/><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/H244"/><FRBRalias name="diaryNumber" value="20031/2020"/><FRBRdate date="2021-10-18" name="dateIssued"/><FRBRsubtype value="market-court-decision"/><FRBRnumber value="H244"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/market-court-decision/2021/H244/fin@/!main"/><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/H244/fin@"/><FRBRdate date="2021-10-18" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><classification source="#organization_fi.finlex"><keyword dictionary="none" showAs="julkinen hankinta" value="julkinen_hankinta"/></classification></meta><header><p><docNumber>MAO:H244/2021</docNumber></p></header><judgmentBody><background><tblock><heading>Asian tausta</heading><p>Hankinta on jaettu kolmeen osa-alueeseen.</p></tblock></background></judgmentBody></judgment></akomaNtoso>',
+    khoH1157:
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157"/><FRBRalias name="ecli" value="ECLI:FI:KHO:2021:H1157"/><FRBRalias name="diaryNumber" value="924/2020"/><FRBRalias name="archivalRecord" value="H1157"/><FRBRdate date="2021-04-07" name="dateIssued"/><FRBRsubtype value="supreme-administrative-court-decision-summary"/><FRBRnumber value="H1157"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@"/><FRBRdate date="2021-04-07" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>KHO 7.4.2021/H1157</docNumber></p></header><judgmentBody><introduction><p>Ulkomaalaisasia.</p></introduction></judgmentBody></judgment></akomaNtoso>',
+    khoH1696:
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696"/><FRBRalias name="ecli" value="ECLI:FI:KHO:2021:H1696"/><FRBRalias name="diaryNumber" value="20523/2020"/><FRBRalias name="archivalRecord" value="H1696"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRsubtype value="supreme-administrative-court-other-decision"/><FRBRnumber value="H1696"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>KHO 21.5.2021/H1696</docNumber></p></header><judgmentBody><introduction><p><b>Asia</b> Julkista hankintaa koskeva valituslupahakemus ja valitus</p></introduction></judgmentBody></judgment></akomaNtoso>',
+    mao19:
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/19"/><FRBRalias name="diaryNumber" value="2020/198"/><FRBRdate date="2021-01-19" name="dateIssued"/><FRBRnumber value="19"/></FRBRWork><FRBRExpression><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/19/fin@"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>MAO:19/21</docNumber></p></header><judgmentBody><decision><p>Turvaamistoimi.</p></decision></judgmentBody></judgment></akomaNtoso>',
+    maoH19:
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/H19"/><FRBRalias name="diaryNumber" value="20024/2020"/><FRBRdate date="2021-02-16" name="dateIssued"/><FRBRnumber value="H19"/></FRBRWork><FRBRExpression><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/H19/fin@"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>MAO:H19/2021</docNumber></p></header><judgmentBody><decision><p>Julkinen hankinta.</p></decision></judgmentBody></judgment></akomaNtoso>',
+  } as const;
+
   it('lists, continues, and reads letter-series decisions without altering their numbers', async () => {
     const slug = 'supreme-administrative-court-decision-summary';
     const archive = `/akn/fi/judgment/${slug}/2021`;
@@ -284,14 +298,15 @@ describe('Decision reads', () => {
     ] as const;
     const after = [`${archive}/H1124/fin@`, 'KHO 1.7.2021/H1124'] as const;
     const reads = [
-      [`${market}/H244/fin@`, 'MAO:H244/2021'],
-      [`${archive}/H1157/fin@`, 'KHO 7.4.2021/H1157'],
+      [`${market}/H244/fin@`, 'MAO:H244/2021', letterSeriesXml.maoH244],
+      [`${archive}/H1157/fin@`, 'KHO 7.4.2021/H1157', letterSeriesXml.khoH1157],
       [
         '/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@',
         'KHO 21.5.2021/H1696',
+        letterSeriesXml.khoH1696,
       ],
-      [`${market}/19/fin@`, 'MAO:19/21'],
-      [`${market}/H19/fin@`, 'MAO:H19/2021'],
+      [`${market}/19/fin@`, 'MAO:19/21', letterSeriesXml.mao19],
+      [`${market}/H19/fin@`, 'MAO:H19/2021', letterSeriesXml.maoH19],
     ] as const;
     const missing = `${base}/akn/fi/doc/market-court-decision/2021/H999999/fin@`;
     const query = 'limit=3&langAndVersion=fin%40&sortBy=number&startYear=2021&endYear=2021';
@@ -309,9 +324,9 @@ describe('Decision reads', () => {
       },
       { match: `${collection}/list?${continued}`, respond: Response.json([{ akn_uri: after[0] }]) },
       { match: `${collection}?${continued}`, respond: page(record(...after)) },
-      ...reads.map(([uri, number]) => ({
+      ...reads.map(([uri, , xml]) => ({
         match: transport(uri),
-        respond: new Response(record(uri, number)),
+        respond: new Response(xml),
       })),
       { match: missing, respond: new Response(null, { status: 404 }) },
     );
@@ -362,12 +377,12 @@ describe('Decision reads', () => {
       decisions: [
         found(...rows[1], 'summary_archive'),
         found(...rows[1], 'summary_archive'),
-        found(...reads[0], 'decision'),
-        found(...reads[0], 'decision'),
-        found(...reads[1], 'summary_archive'),
-        found(...reads[2], 'other_decision'),
-        found(...reads[3], 'decision'),
-        found(...reads[4], 'decision'),
+        found(reads[0][0], reads[0][1], 'decision'),
+        found(reads[0][0], reads[0][1], 'decision'),
+        found(reads[1][0], reads[1][1], 'summary_archive'),
+        found(reads[2][0], reads[2][1], 'other_decision'),
+        found(reads[3][0], reads[3][1], 'decision'),
+        found(reads[4][0], reads[4][1], 'decision'),
         { status: 'not_found', stage: 'lookup' },
       ],
     });
@@ -382,8 +397,7 @@ describe('Decision reads', () => {
     expect(malformed.structuredContent).toMatchObject({
       decisions: Array.from({ length: 3 }, () => ({ status: 'not_found', stage: 'parse' })),
     });
-    // The structured selector keeps its released `number` pattern; letter numbers read by URI or citation.
-    for (const number of ['h244', 'H244']) {
+    for (const number of ['h244', 'HH244', 'H', '244H']) {
       const structured = await runToolContract(getDecisionTool, {
         decisions: [{ court: 'MAO', year: 2021, number }],
       });
@@ -392,6 +406,216 @@ describe('Decision reads', () => {
       });
     }
     expect(http.calls).toHaveLength(calls);
+  });
+
+  it('characterizes existing structured decision number forms and invalid rejections with zero Finlex requests', async () => {
+    const cases = [
+      [
+        { court: 'KKO' as const, year: 2024, number: '12' },
+        '/akn/fi/judgment/supreme-court-precedent/2024/12/fin@',
+        'KKO:2024:12',
+        'precedent',
+      ],
+      [
+        { court: 'KKO' as const, year: 1975, number: 'I-1' },
+        '/akn/fi/judgment/supreme-court-precedent/1975/I-1/fin@',
+        'KKO 1975 I 1',
+        'precedent',
+      ],
+      [
+        { court: 'KKO' as const, year: 1981, number: 'II-81' },
+        '/akn/fi/judgment/supreme-court-precedent/1981/II-81/fin@',
+        'KKO:1981-II-81',
+        'precedent',
+      ],
+      [
+        { court: 'KHO' as const, year: 1985, number: 'A-II-80' },
+        '/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/fin@',
+        'KHO:1985-A-II-80',
+        'precedent',
+      ],
+    ] as const;
+    for (const [, uri, docNumber] of cases) {
+      http.route({
+        match: base + uri.replace('/judgment/', '/doc/'),
+        respond: new Response(
+          expression(
+            uri,
+            `<header><docNumber>${docNumber}</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+          ),
+        ),
+      });
+    }
+    const valid = await runToolContract(getDecisionTool, {
+      decisions: cases.map(([selector]) => selector),
+    });
+    expectTextParity(valid);
+    expect(getDecisionTool.output.parse(valid.structuredContent).decisions).toMatchObject(
+      cases.map(([selector, uri, number, collection]) => ({
+        status: 'found',
+        selector,
+        uri,
+        number,
+        collection,
+      })),
+    );
+    expect(http.calls).toHaveLength(cases.length);
+
+    for (const number of ['h244', 'HH244', 'H', '244H', 'H244a', 'AB-1', 'H 244']) {
+      const rejected = await runToolContract(getDecisionTool, {
+        decisions: [{ court: 'MAO', year: 2021, number }],
+      });
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+      });
+      expect(JSON.stringify(rejected.content)).toContain('number');
+    }
+    expect(http.calls).toHaveLength(cases.length);
+  });
+
+  it('reads letter-prefixed decisions via structured selectors without mismatch notices and keeps 19 distinct from H19', async () => {
+    const fixtures = [
+      {
+        selector: { court: 'MAO' as const, year: 2021, number: 'H244' },
+        uri: '/akn/fi/judgment/market-court-decision/2021/H244/fin@',
+        collection: 'decision',
+        docNumber: 'MAO:H244/2021',
+        xml: letterSeriesXml.maoH244,
+        date: '2021-10-18',
+        diary_number: '20031/2020',
+      },
+      {
+        selector: {
+          court: 'KHO' as const,
+          type: 'other_decision' as const,
+          year: 2021,
+          number: 'H1696',
+        },
+        uri: '/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@',
+        collection: 'other_decision',
+        docNumber: 'KHO 21.5.2021/H1696',
+        xml: letterSeriesXml.khoH1696,
+        date: '2021-05-21',
+        ecli: 'ECLI:FI:KHO:2021:H1696',
+        diary_number: '20523/2020',
+      },
+      {
+        selector: {
+          court: 'KHO' as const,
+          type: 'summary_archive' as const,
+          year: 2021,
+          number: 'H1157',
+        },
+        uri: '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@',
+        collection: 'summary_archive',
+        docNumber: 'KHO 7.4.2021/H1157',
+        xml: letterSeriesXml.khoH1157,
+        date: '2021-04-07',
+        ecli: 'ECLI:FI:KHO:2021:H1157',
+        diary_number: '924/2020',
+      },
+      {
+        selector: { court: 'MAO' as const, year: 2021, number: '19' },
+        uri: '/akn/fi/judgment/market-court-decision/2021/19/fin@',
+        collection: 'decision',
+        docNumber: 'MAO:19/21',
+        xml: letterSeriesXml.mao19,
+        date: '2021-01-19',
+        diary_number: '2020/198',
+      },
+      {
+        selector: { court: 'MAO' as const, year: 2021, number: 'H19' },
+        uri: '/akn/fi/judgment/market-court-decision/2021/H19/fin@',
+        collection: 'decision',
+        docNumber: 'MAO:H19/2021',
+        xml: letterSeriesXml.maoH19,
+        date: '2021-02-16',
+        diary_number: '20024/2020',
+      },
+    ];
+    const missing = `${base}/akn/fi/doc/market-court-decision/2021/H999999/fin@`;
+    const sweRoutes = fixtures.map(({ uri, docNumber }) => {
+      const sweUri = uri.replace('/fin@', '/swe@');
+      return {
+        uri: sweUri,
+        transport: base + sweUri.replace('/judgment/', '/doc/'),
+        xml: expression(sweUri, `<header><docNumber>${docNumber}</docNumber></header>`),
+      };
+    });
+    http.route(
+      ...fixtures.map(({ uri, xml }) => ({
+        match: base + uri.replace('/judgment/', '/doc/'),
+        respond: new Response(xml),
+      })),
+      ...sweRoutes.map(({ transport, xml }) => ({
+        match: transport,
+        respond: new Response(xml),
+      })),
+      { match: missing, respond: new Response(null, { status: 404 }) },
+    );
+
+    const run = await runToolContract(getDecisionTool, {
+      decisions: [
+        ...fixtures.map(({ selector }) => selector),
+        { court: 'MAO', year: 2021, number: 'H999999' },
+      ],
+    });
+    expectTextParity(run);
+    const parsed = getDecisionTool.output.parse(run.structuredContent);
+    for (const [index, fixture] of fixtures.entries()) {
+      const row = parsed.decisions[index];
+      expect(row).toMatchObject({
+        status: 'found',
+        selector: fixture.selector,
+        uri: fixture.uri,
+        number: fixture.docNumber,
+        collection: fixture.collection,
+        date: fixture.date,
+        diary_number: fixture.diary_number,
+        ...(fixture.ecli ? { ecli: fixture.ecli } : {}),
+      });
+      expect(row?.status === 'found' ? row.notice : 'unexpected').toBeUndefined();
+    }
+    expect(parsed.decisions[5]).toMatchObject({
+      status: 'not_found',
+      found: false,
+      stage: 'lookup',
+      selector: { court: 'MAO', year: 2021, number: 'H999999' },
+    });
+
+    // Exercise uncached structured fetches (swe@) to verify exact distinct transport URLs (including 19 vs H19).
+    const beforeSwe = http.calls.length;
+    const sweRun = await runToolContract(getDecisionTool, {
+      decisions: fixtures.map(({ selector }) => selector),
+      language: 'swe',
+    });
+    expectTextParity(sweRun);
+    const sweParsed = getDecisionTool.output.parse(sweRun.structuredContent);
+    expect(
+      sweParsed.decisions.map((row) =>
+        row.status === 'found' ? { uri: row.uri, notice: row.notice } : null,
+      ),
+    ).toEqual(sweRoutes.map(({ uri }) => ({ uri, notice: undefined })));
+    expect(http.calls.slice(beforeSwe).map(({ request }) => request.url)).toEqual(
+      sweRoutes.map(({ transport }) => transport),
+    );
+
+    // Overflow past the batch cap preserves structured letter-prefixed selectors in deferred.
+    const beforeOverflow = http.calls.length;
+    const overflow = await runToolContract(getDecisionTool, {
+      decisions: Array.from({ length: 11 }, () => ({
+        court: 'MAO' as const,
+        year: 2021,
+        number: 'H244',
+      })),
+    });
+    expectTextParity(overflow);
+    expect(getDecisionTool.output.parse(overflow.structuredContent)).toMatchObject({
+      deferred: [{ court: 'MAO', year: 2021, number: 'H244' }],
+    });
+    // Cached H244 expression is reused with zero additional upstream fetches.
+    expect(http.calls).toHaveLength(beforeOverflow);
   });
 
   it.each([

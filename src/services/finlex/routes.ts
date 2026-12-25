@@ -21,13 +21,6 @@ import {
  */
 export const decisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-|[A-Z])?[0-9]+';
 
-/**
- * The structured decision selector's advertised `number` pattern, as released: digits after an
- * optional historical series only. Letter-prefixed numbers (`H244`) resolve through a decision URI
- * or published citation, so the tool's advertised input schema stays unchanged.
- */
-export const seriesDecisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-)?[0-9]+';
-
 /** Base URL for Finlex's open-data API and source links. */
 export const finlexApiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const acts = new Set<string>([...Object.values(statuteSlugs), translationSlug]);

@@ -21,9 +21,9 @@ import {
 } from '../../../services/finlex/document-metadata.js';
 import {
   decisionExpression,
+  decisionNumber,
   documentPath,
   expressionKey,
-  seriesDecisionNumber,
 } from '../../../services/finlex/routes.js';
 import {
   decisionCourts,
@@ -67,8 +67,10 @@ const selection = z
         year: z.number().int().min(1000).max(9999).describe('Decision year.'),
         number: z
           .string()
-          .regex(new RegExp(`^${seriesDecisionNumber}$`, 'u'))
-          .describe('Decision identifier including its published series, such as A-II-80.'),
+          .regex(new RegExp(`^${decisionNumber}$`, 'u'))
+          .describe(
+            'Decision identifier including its published series or letter prefix, such as A-II-80 or H244.',
+          ),
       })
       .describe('Court, collection, year and number for a specific decision.'),
   ])
