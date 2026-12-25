@@ -108,7 +108,16 @@ export const filawGetStatute = tool('filaw_get_statute', {
             language: z.string().optional().describe('Translation language.'),
             translated: z.string().optional().describe('Recorded translation date.'),
             last_amendment: z.string().optional().describe('Last included amendment number/year.'),
-            url: z.string().describe('Translation download URL.'),
+            translation_type: z
+              .string()
+              .optional()
+              .describe('Finlex translation type when recorded, such as file or titleOnly.'),
+            url: z
+              .string()
+              .optional()
+              .describe(
+                'Translation download URL when Finlex serves a file component; omitted for title-only records.',
+              ),
           })
           .describe('One translation expression.'),
       )

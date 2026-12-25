@@ -217,7 +217,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         'Finlex publishes KKO summaries before 1980 and full decision text from 1980.',
         'The KHO decision summary archive starts in 1946.',
         `The government proposal archive starts in ${proposalArchiveStartYear}.`,
-        'Foreign-language translations are PDFs and can reflect an earlier amendment than the original Finnish or Swedish text.',
+        'Foreign-language translations are PDFs when Finlex serves a file component (other entries are title-only records without a PDF download) and can reflect an earlier amendment than the original Finnish or Swedish text.',
         'Search covers document metadata and exact keywords. Finlex provides no full-text search through this API.',
       ],
       errors: [

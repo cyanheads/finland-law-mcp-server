@@ -404,6 +404,16 @@ export function amendmentRows(doc: Element) {
   return rows;
 }
 
+function isSafeRelativePath(path: string | undefined): path is string {
+  return (
+    path !== undefined &&
+    /^[\w./-]+$/.test(path) &&
+    !path.startsWith('/') &&
+    !path.endsWith('/') &&
+    !path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+  );
+}
+
 export async function statuteReferences(
   doc: Element,
   work: string,
@@ -422,7 +432,7 @@ export async function statuteReferences(
   const corrigenda = desc(meta, 'corrigendum').flatMap((node) => {
     const expression = attr(node, 'href');
     const path = attr(first(node, 'ref'), 'href');
-    return expression && path && /^[\w./-]+$/.test(path) && !path.split('/').includes('..')
+    return expression && isSafeRelativePath(path)
       ? [
           {
             uri: expression,
@@ -450,12 +460,23 @@ export async function statuteReferences(
       );
       const translated = sourceDate.safeParse(attr(dateNode, 'date')).data;
       const lastAmendment = label && actNumber(label);
+      const translationType =
+        attr(first(first(translation, 'proprietary'), 'translationType'), 'value')?.trim() ||
+        undefined;
+      const componentSrc = desc(first(translation, 'body'), 'componentRef')
+        .map((node) => attr(node, 'src'))
+        .find(isSafeRelativePath);
+      const url =
+        translationType !== 'titleOnly' && componentSrc
+          ? `${finlexApiBase}${translationUri}/${componentSrc}`
+          : undefined;
       return {
         uri: translationUri,
         language: /\/([a-z]{3})@/.exec(translationUri)?.[1],
         ...(translated && { translated }),
         ...(lastAmendment && { last_amendment: lastAmendment }),
-        url: `${finlexApiBase}${translationUri}/main.pdf`,
+        ...(translationType && { translation_type: translationType }),
+        ...(url && { url }),
       };
     }),
   );

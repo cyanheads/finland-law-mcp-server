@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
 import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { first, markdown, parseDocuments } from '@/services/finlex/xml.js';
 import { base, expectTextParity, expression, stubFinlex } from './document-fixtures.js';
 
@@ -341,7 +342,16 @@ describe('Finlex statute contracts', () => {
       },
       {
         match: `${base}/akn/fi/act/statute-foreign-language-translation/2001/99/eng@20240010`,
-        respond: snapshot('/akn/fi/act/statute-foreign-language-translation/2001/99/eng@20240010'),
+        respond: new Response(
+          expression(
+            '/akn/fi/act/statute-foreign-language-translation/2001/99/eng@20240010',
+            '<body><componentRef showAs="main.pdf" src="main.pdf"/></body>',
+            {
+              format: 'pdf',
+              meta: '<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex"><finlex:translationType value="file"/></proprietary>',
+            },
+          ),
+        ),
       },
     ]);
   });
@@ -500,6 +510,7 @@ describe('Finlex statute contracts', () => {
           uri: '/akn/fi/act/statute-foreign-language-translation/2001/99/eng@20240010',
           language: 'eng',
           last_amendment: '10/2024',
+          translation_type: 'file',
           url: `${base}/akn/fi/act/statute-foreign-language-translation/2001/99/eng@20240010/main.pdf`,
         },
       ],
@@ -2008,5 +2019,592 @@ describe('commencement_labels selection (#56)', () => {
       expect(JSON.stringify(run.content)).toContain('commencement_labels_without_entry_into_force');
     }
     expect(http.calls).toHaveLength(callsBeforeInvalid);
+  });
+});
+
+describe('translation availability and translation_type (#57)', () => {
+  let http: ReturnType<typeof stubFinlex>;
+
+  afterEach(() => http?.restore());
+
+  const titleOnly1919Deu = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <act name="main">
+        <meta>
+            <identification source="#organization_fi.finlex">
+                <FRBRWork>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001"/>
+                    <FRBRdate date="1919-07-17" name="dateIssued"/>
+                    <FRBRcountry value="fi"/>
+                    <FRBRsubtype value="statute-foreign-language-translation"/>
+                    <FRBRnumber value="94-001"/>
+                    <FRBRprescriptive value="false"/>
+                    <FRBRauthoritative value="false"/>
+                </FRBRWork>
+                <FRBRExpression>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/deu@/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/deu@"/>
+                    <FRBRdate date="1998-06-26" name="dateConsolidated"/>
+                    <FRBRversionNumber value="191994-001"/>
+                    <FRBRlanguage language="deu"/>
+                </FRBRExpression>
+                <FRBRManifestation>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/deu@/!main.xml"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/deu@.akn"/>
+                    <FRBRdate date="2025-10-23" name="dateProduced"/>
+                    <FRBRformat value="xml"/>
+                </FRBRManifestation>
+            </identification>
+            <proprietary source="#organization_fi.finlex">
+                <finlex:isRepealed value="false"/>
+                <finlex:title language="fin">Suomen hallitusmuoto</finlex:title>
+                <finlex:title language="swe">Regeringsform för Finland</finlex:title>
+                <finlex:title language="deu">Finnische Regierungsform</finlex:title>
+                <finlex:translationType value="titleOnly"/>
+            </proprietary>
+        </meta>
+        <body>
+            <hcontainer name="none"/>
+        </body>
+    </act>
+</akomaNtoso>`;
+
+  const titleOnly1919Eng = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <act name="main">
+        <meta>
+            <identification source="#organization_fi.finlex">
+                <FRBRWork>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001"/>
+                    <FRBRdate date="1919-07-17" name="dateIssued"/>
+                    <FRBRcountry value="fi"/>
+                    <FRBRsubtype value="statute-foreign-language-translation"/>
+                    <FRBRnumber value="94-001"/>
+                    <FRBRprescriptive value="false"/>
+                    <FRBRauthoritative value="false"/>
+                </FRBRWork>
+                <FRBRExpression>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/eng@/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/eng@"/>
+                    <FRBRdate date="1998-06-26" name="dateConsolidated"/>
+                    <FRBRversionNumber value="191994-001"/>
+                    <FRBRlanguage language="eng"/>
+                </FRBRExpression>
+                <FRBRManifestation>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/eng@/!main.xml"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1919/94-001/eng@.akn"/>
+                    <FRBRdate date="2025-10-23" name="dateProduced"/>
+                    <FRBRformat value="xml"/>
+                </FRBRManifestation>
+            </identification>
+            <proprietary source="#organization_fi.finlex">
+                <finlex:isRepealed value="false"/>
+                <finlex:title language="fin">Suomen Hallitusmuoto</finlex:title>
+                <finlex:title language="swe">Finlands grundlag</finlex:title>
+                <finlex:title language="eng">Constitution Act of Finland</finlex:title>
+                <finlex:translationType value="titleOnly"/>
+            </proprietary>
+        </meta>
+        <body>
+            <hcontainer name="none"/>
+        </body>
+    </act>
+</akomaNtoso>`;
+
+  const titleOnly1922Eng = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <act name="main">
+        <meta>
+            <identification source="#organization_fi.finlex">
+                <FRBRWork>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1922/311/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1922/311"/>
+                    <FRBRdate date="1922-12-29" name="dateIssued"/>
+                    <FRBRcountry value="fi"/>
+                    <FRBRsubtype value="statute-foreign-language-translation"/>
+                    <FRBRnumber value="311"/>
+                    <FRBRprescriptive value="false"/>
+                    <FRBRauthoritative value="false"/>
+                </FRBRWork>
+                <FRBRExpression>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1922/311/eng@19960386/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1922/311/eng@19960386"/>
+                    <FRBRdate date="1996-06-07" name="dateConsolidated"/>
+                    <FRBRdate date="1998-02-09" name="dateTranslated"/>
+                    <FRBRversionNumber value="1922311"/>
+                    <FRBRlanguage language="eng"/>
+                </FRBRExpression>
+                <FRBRManifestation>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1922/311/eng@19960386/!main.xml"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1922/311/eng@19960386.akn"/>
+                    <FRBRdate date="2026-07-10" name="dateProduced"/>
+                    <FRBRformat value="xml"/>
+                </FRBRManifestation>
+            </identification>
+            <proprietary source="#organization_fi.finlex">
+                <finlex:isRepealed value="true"/>
+                <finlex:title language="fin">Asetus kielilain täytäntöönpanosta</finlex:title>
+                <finlex:title language="swe">Förordning angående verkställighet av språklagen</finlex:title>
+                <finlex:title language="eng">Decree on the Implementation of the Language Act</finlex:title>
+                <finlex:translationType value="titleOnly"/>
+            </proprietary>
+        </meta>
+        <body>
+            <hcontainer name="none"/>
+        </body>
+    </act>
+</akomaNtoso>`;
+
+  const file2001Eng = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <act name="main">
+        <meta>
+            <identification source="#organization_fi.finlex">
+                <FRBRWork>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/2001/55/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/2001/55"/>
+                    <FRBRdate date="2001-01-26" name="dateIssued"/>
+                    <FRBRcountry value="fi"/>
+                    <FRBRsubtype value="statute-foreign-language-translation"/>
+                    <FRBRnumber value="55"/>
+                    <FRBRprescriptive value="false"/>
+                    <FRBRauthoritative value="false"/>
+                </FRBRWork>
+                <FRBRExpression>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/2001/55/eng@20180597/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/2001/55/eng@20180597"/>
+                    <FRBRdate date="2025-06-27" name="dateConsolidated"/>
+                    <FRBRdate date="2025-09-29" name="dateTranslated"/>
+                    <FRBRversionNumber value="200155"/>
+                    <FRBRlanguage language="eng"/>
+                </FRBRExpression>
+                <FRBRManifestation>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/2001/55/eng@20180597/!main.xml"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/2001/55/eng@20180597.akn"/>
+                    <FRBRdate date="2025-10-06" name="dateProduced"/>
+                    <FRBRformat value="pdf"/>
+                </FRBRManifestation>
+            </identification>
+            <proprietary source="#organization_fi.finlex">
+                <finlex:isRepealed value="false"/>
+                <finlex:title language="fin">Työsopimuslaki</finlex:title>
+                <finlex:title language="swe">Arbetsavtalslag</finlex:title>
+                <finlex:title language="eng">Employment Contracts Act</finlex:title>
+                <finlex:translationType value="file"/>
+            </proprietary>
+        </meta>
+        <body>
+            <componentRef showAs="main.pdf" src="main.pdf"/>
+        </body>
+    </act>
+</akomaNtoso>`;
+
+  const file1999Deu = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <act name="main">
+        <meta>
+            <identification source="#organization_fi.finlex">
+                <FRBRWork>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1999/731/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1999/731"/>
+                    <FRBRdate date="1999-06-11" name="dateIssued"/>
+                    <FRBRcountry value="fi"/>
+                    <FRBRsubtype value="statute-foreign-language-translation"/>
+                    <FRBRnumber value="731"/>
+                    <FRBRprescriptive value="false"/>
+                    <FRBRauthoritative value="false"/>
+                </FRBRWork>
+                <FRBRExpression>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1999/731/deu@/!main"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1999/731/deu@"/>
+                    <FRBRdate date="2018-10-05" name="dateConsolidated"/>
+                    <FRBRdate date="1999-12-31" name="dateTranslated"/>
+                    <FRBRversionNumber value="1999731"/>
+                    <FRBRlanguage language="deu"/>
+                </FRBRExpression>
+                <FRBRManifestation>
+                    <FRBRthis value="/akn/fi/act/statute-foreign-language-translation/1999/731/deu@/!main.xml"/>
+                    <FRBRuri value="/akn/fi/act/statute-foreign-language-translation/1999/731/deu@.akn"/>
+                    <FRBRdate date="2025-08-28" name="dateProduced"/>
+                    <FRBRformat value="pdf"/>
+                </FRBRManifestation>
+            </identification>
+            <proprietary source="#organization_fi.finlex">
+                <finlex:isRepealed value="false"/>
+                <finlex:title language="fin">Suomen perustuslaki</finlex:title>
+                <finlex:title language="swe">Finlands grundlag</finlex:title>
+                <finlex:title language="deu">Grundgesetz Finnlands</finlex:title>
+                <finlex:translationType value="file"/>
+            </proprietary>
+        </meta>
+        <body>
+            <componentRef showAs="main.pdf" src="main.pdf"/>
+        </body>
+    </act>
+</akomaNtoso>`;
+
+  function buildTranslationXml(
+    uri: string,
+    {
+      translationType,
+      body = '<body><hcontainer name="none"/></body>',
+    }: { translationType?: string | undefined; body?: string },
+  ) {
+    const transWork = uri.slice(0, uri.lastIndexOf('/'));
+    const lang = /\/([a-z]{3})@/.exec(uri)?.[1] ?? 'eng';
+    const proprietary =
+      translationType !== undefined
+        ? `<proprietary source="#finlex"><finlex:translationType value="${translationType}"/></proprietary>`
+        : '';
+    return `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+      <act name="main">
+        <meta>
+          <identification source="#finlex">
+            <FRBRWork><FRBRuri value="${transWork}"/></FRBRWork>
+            <FRBRExpression>
+              <FRBRuri value="${uri}"/>
+              <FRBRlanguage language="${lang}"/>
+            </FRBRExpression>
+            <FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation>
+          </identification>
+          ${proprietary}
+        </meta>
+        ${body}
+      </act>
+    </akomaNtoso>`;
+  }
+
+  function stubStatuteWithTranslations(
+    year: number,
+    num: string,
+    label: string,
+    entries: { uri: string; response: Response }[],
+    titleOnlyStatute = false,
+  ) {
+    const sw = `/akn/fi/act/statute-consolidated/${year}/${num}`;
+    const finUri = `${sw}/fin@${label}`;
+    const enactedUri = `/akn/fi/act/statute/${year}/${num}/fin@`;
+    const body = titleOnlyStatute
+      ? '<preface><p><docTitle>Suomen hallitusmuoto</docTitle></p></preface><body finlex:contentAbsent="true"/>'
+      : '<preface><p><docTitle>Testilaki</docTitle></p></preface><body><chapter eId="chp_1"><num>1 luku</num><section eId="chp_1__sec_1"><num>1 §</num><content><p>Teksti.</p></content></section></chapter></body>';
+    const docXml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+      <act name="main">
+        <meta>
+          <identification source="#finlex">
+            <FRBRWork><FRBRuri value="${sw}"/></FRBRWork>
+            <FRBRExpression><FRBRuri value="${finUri}"/></FRBRExpression>
+            <FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation>
+          </identification>
+        </meta>
+        ${body}
+      </act>
+    </akomaNtoso>`;
+    return stubFinlex([
+      { match: `${base}${sw}/fin@latest`, respond: new Response(docXml) },
+      { match: base + finUri, respond: new Response(docXml) },
+      { match: base + enactedUri, respond: new Response(null, { status: 404 }) },
+      { match: new RegExp(`/${num}/swe@`), respond: new Response(null, { status: 404 }) },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: base + finUri }]),
+      },
+      {
+        match: /\/statute-foreign-language-translation\/list\?/,
+        respond: Response.json(entries.map(({ uri }) => ({ akn_uri: base + uri }))),
+      },
+      ...entries.map(({ uri, response }) => ({
+        match: base + uri,
+        respond: response,
+      })),
+    ]);
+  }
+
+  it('omits url and reports translation_type="titleOnly" for unversioned 94-001/1919 fixtures without extra requests', async () => {
+    const deuUri = '/akn/fi/act/statute-foreign-language-translation/1919/94-001/deu@';
+    const engUri = '/akn/fi/act/statute-foreign-language-translation/1919/94-001/eng@';
+    http = stubStatuteWithTranslations(
+      1919,
+      '94-001',
+      '19980480',
+      [
+        { uri: deuUri, response: new Response(titleOnly1919Deu) },
+        { uri: engUri, response: new Response(titleOnly1919Eng) },
+      ],
+      true,
+    );
+
+    const run = await runToolContract(filawGetStatute, {
+      statute: '94-001/1919',
+      version: '19980480',
+    });
+    expectTextParity(run);
+    const parsed = filawGetStatute.output.parse(run.structuredContent);
+    expect(parsed.status).toBe('title_only');
+    expect(parsed.translations).toEqual([
+      { uri: deuUri, language: 'deu', translation_type: 'titleOnly' },
+      { uri: engUri, language: 'eng', translation_type: 'titleOnly' },
+    ]);
+    for (const row of parsed.translations ?? []) {
+      expect(row).not.toHaveProperty('url');
+    }
+    const translationRequests = http.calls.filter(({ request }) =>
+      request.url.includes('statute-foreign-language-translation'),
+    );
+    expect(translationRequests).toHaveLength(3);
+  });
+
+  it('omits url for versioned titleOnly (311/1922/eng@19960386) while preserving translated date and last_amendment', async () => {
+    const engUri = '/akn/fi/act/statute-foreign-language-translation/1922/311/eng@19960386';
+    http = stubStatuteWithTranslations(1922, '311', '19960386', [
+      { uri: engUri, response: new Response(titleOnly1922Eng) },
+    ]);
+
+    const run = await runToolContract(filawGetStatute, {
+      statute: '311/1922',
+      version: '19960386',
+      part: '1 luku',
+    });
+    expectTextParity(run);
+    const parsed = filawGetStatute.output.parse(run.structuredContent);
+    expect(parsed.translations).toEqual([
+      {
+        uri: engUri,
+        language: 'eng',
+        translated: '1998-02-09',
+        last_amendment: '386/1996',
+        translation_type: 'titleOnly',
+      },
+    ]);
+    expect(parsed.translations?.[0]).not.toHaveProperty('url');
+    const translationRequests = http.calls.filter(({ request }) =>
+      request.url.includes('statute-foreign-language-translation'),
+    );
+    expect(translationRequests).toHaveLength(2);
+  });
+
+  it('emits url from componentRef and translation_type="file" for versioned 55/2001 and unversioned 731/1999 fixtures', async () => {
+    const eng55Uri = '/akn/fi/act/statute-foreign-language-translation/2001/55/eng@20180597';
+    http = stubStatuteWithTranslations(2001, '55', '20251390', [
+      { uri: eng55Uri, response: new Response(file2001Eng) },
+    ]);
+
+    const run55 = await runToolContract(filawGetStatute, {
+      statute: '55/2001',
+      version: '20251390',
+      part: '1 luku',
+    });
+    expectTextParity(run55);
+    const parsed55 = filawGetStatute.output.parse(run55.structuredContent);
+    expect(parsed55.translations).toEqual([
+      {
+        uri: eng55Uri,
+        language: 'eng',
+        translated: '2025-09-29',
+        last_amendment: '597/2018',
+        translation_type: 'file',
+        url: `${base}${eng55Uri}/main.pdf`,
+      },
+    ]);
+    expect(
+      http.calls.filter(({ request }) =>
+        request.url.includes('statute-foreign-language-translation'),
+      ),
+    ).toHaveLength(2);
+    http.restore();
+
+    const deu731Uri = '/akn/fi/act/statute-foreign-language-translation/1999/731/deu@';
+    http = stubStatuteWithTranslations(1999, '731', '20180817', [
+      { uri: deu731Uri, response: new Response(file1999Deu) },
+    ]);
+
+    const run731 = await runToolContract(filawGetStatute, {
+      statute: '731/1999',
+      version: '20180817',
+      part: '1 luku',
+    });
+    expectTextParity(run731);
+    const parsed731 = filawGetStatute.output.parse(run731.structuredContent);
+    expect(parsed731.translations).toEqual([
+      {
+        uri: deu731Uri,
+        language: 'deu',
+        translated: '1999-12-31',
+        translation_type: 'file',
+        url: `${base}${deu731Uri}/main.pdf`,
+      },
+    ]);
+    expect(
+      http.calls.filter(({ request }) =>
+        request.url.includes('statute-foreign-language-translation'),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it('handles custom safe src, missing componentRef, unsafe src, titleOnly with componentRef, absent translationType, and 404 expression', async () => {
+    const root = '/akn/fi/act/statute-foreign-language-translation/2004/570';
+    const customUri = `${root}/eng@20240001`;
+    const missingRefUri = `${root}/fra@20240002`;
+    const traversalUri = `${root}/deu@20240003`;
+    const absoluteUrlUri = `${root}/spa@20240004`;
+    const leadingSlashUri = `${root}/ita@20240005`;
+    const titleOnlyWithRefUri = `${root}/nld@20240006`;
+    const noTypeWithRefUri = `${root}/pol@20240007`;
+    const emptyTypeNoRefUri = `${root}/por@20240008`;
+    const missingDocUri = `${root}/rus@20240009`;
+
+    http = stubStatuteWithTranslations(2004, '570', '20240010', [
+      {
+        uri: customUri,
+        response: new Response(
+          buildTranslationXml(customUri, {
+            translationType: 'file',
+            body: '<body><componentRef showAs="en.pdf" src="files/en-2024.pdf"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: missingRefUri,
+        response: new Response(
+          buildTranslationXml(missingRefUri, {
+            translationType: 'file',
+            body: '<body><hcontainer name="none"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: traversalUri,
+        response: new Response(
+          buildTranslationXml(traversalUri, {
+            translationType: 'file',
+            body: '<body><componentRef src="../secret.pdf"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: absoluteUrlUri,
+        response: new Response(
+          buildTranslationXml(absoluteUrlUri, {
+            translationType: 'file',
+            body: '<body><componentRef src="https://evil.example/a.pdf"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: leadingSlashUri,
+        response: new Response(
+          buildTranslationXml(leadingSlashUri, {
+            translationType: 'file',
+            body: '<body><componentRef src="/etc/passwd"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: titleOnlyWithRefUri,
+        response: new Response(
+          buildTranslationXml(titleOnlyWithRefUri, {
+            translationType: 'titleOnly',
+            body: '<body><componentRef showAs="main.pdf" src="main.pdf"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: noTypeWithRefUri,
+        response: new Response(
+          buildTranslationXml(noTypeWithRefUri, {
+            body: '<body><componentRef showAs="main.pdf" src="main.pdf"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: emptyTypeNoRefUri,
+        response: new Response(
+          buildTranslationXml(emptyTypeNoRefUri, {
+            translationType: '',
+            body: '<body><hcontainer name="none"/></body>',
+          }),
+        ),
+      },
+      {
+        uri: missingDocUri,
+        response: new Response(null, { status: 404 }),
+      },
+    ]);
+
+    const run = await runToolContract(filawGetStatute, {
+      statute: '570/2004',
+      version: '20240010',
+      part: '1 luku',
+    });
+    expectTextParity(run);
+    const parsed = filawGetStatute.output.parse(run.structuredContent);
+    expect(parsed.translations).toEqual([
+      {
+        uri: customUri,
+        language: 'eng',
+        last_amendment: '1/2024',
+        translation_type: 'file',
+        url: `${base}${customUri}/files/en-2024.pdf`,
+      },
+      {
+        uri: missingRefUri,
+        language: 'fra',
+        last_amendment: '2/2024',
+        translation_type: 'file',
+      },
+      {
+        uri: traversalUri,
+        language: 'deu',
+        last_amendment: '3/2024',
+        translation_type: 'file',
+      },
+      {
+        uri: absoluteUrlUri,
+        language: 'spa',
+        last_amendment: '4/2024',
+        translation_type: 'file',
+      },
+      {
+        uri: leadingSlashUri,
+        language: 'ita',
+        last_amendment: '5/2024',
+        translation_type: 'file',
+      },
+      {
+        uri: titleOnlyWithRefUri,
+        language: 'nld',
+        last_amendment: '6/2024',
+        translation_type: 'titleOnly',
+      },
+      {
+        uri: noTypeWithRefUri,
+        language: 'pol',
+        last_amendment: '7/2024',
+        url: `${base}${noTypeWithRefUri}/main.pdf`,
+      },
+      {
+        uri: emptyTypeNoRefUri,
+        language: 'por',
+        last_amendment: '8/2024',
+      },
+      {
+        uri: missingDocUri,
+        language: 'rus',
+        last_amendment: '9/2024',
+      },
+    ]);
+    for (const index of [1, 2, 3, 4, 5, 7, 8]) {
+      expect(parsed.translations?.[index]).not.toHaveProperty('url');
+    }
+    for (const index of [6, 7, 8]) {
+      expect(parsed.translations?.[index]).not.toHaveProperty('translation_type');
+    }
+    const translationRequests = http.calls.filter(({ request }) =>
+      request.url.includes('statute-foreign-language-translation'),
+    );
+    expect(translationRequests).toHaveLength(10);
+  });
+
+  it('documents title-only translation records in filaw_list_reference coverage', async () => {
+    const run = await runToolContract(listReferenceTool, {});
+    expectTextParity(run);
+    const data = listReferenceTool.output.parse(run.structuredContent);
+    expect(data.coverage).toContainEqual(expect.stringMatching(/title-only.*without a PDF/i));
   });
 });
