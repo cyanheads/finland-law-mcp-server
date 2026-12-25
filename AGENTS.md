@@ -57,7 +57,7 @@ The ten `filaw_*` tools cover statute, proposal, and decision discovery and read
 
 ### Tool
 
-Use [`filaw_search_statutes`](src/mcp-server/tools/definitions/filaw-search-statutes.tool.ts) for a tool with shared search inputs, collection-specific validation, and typed output. Follow [`filaw_get_provision`](src/mcp-server/tools/definitions/filaw-get-provision.tool.ts) for effective-date evidence and partial results. The search tools share `searchFilters`, `searchPageFields`, and `searchDocuments` from `src/services/finlex/search.ts`; the statute reads share the schemas in `statute-schemas.ts`.
+Use [`filaw_search_statutes`](src/mcp-server/tools/definitions/filaw-search-statutes.tool.ts) for a tool with shared search inputs, collection-specific validation, and typed output. Follow [`filaw_get_provision`](src/mcp-server/tools/definitions/filaw-get-provision.tool.ts) for effective-date evidence and partial results. The search tools share `searchFilters`, `searchPageFields`, and `searchDocuments` from `src/services/finlex/search.ts`; the statute reads share the schemas in `statute-schemas.ts`; optional tool inputs use the blank-tolerant helpers in `input-helpers.ts`.
 
 Each tool exposes the same data in `content[]` and `structuredContent`. Use lossless output for typed evidence, source links, and document text. Do not omit fields merely because a client forwards only one surface. Every result carries the Finlex attribution and license (`credit` in `src/services/finlex/document-metadata.ts`).
 
@@ -143,6 +143,7 @@ src/
   index.ts                              # createApp(): identity, instructions, tool registration
   mcp-server/
     tools/definitions/                  # 10 tool definitions (*.tool.ts)
+      input-helpers.ts                  # Blank-tolerant and string-coercing Zod input helpers
       statute-schemas.ts                # Selection, evidence, and outcome schemas shared by the statute reads
   services/
     finlex/

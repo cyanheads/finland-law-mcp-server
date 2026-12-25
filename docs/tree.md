@@ -1,6 +1,6 @@
 # finland-law-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 10:05:48
+Generated on: 2026-12-25 16:27:22
 
 ```text
 finland-law-mcp-server/
@@ -156,6 +156,7 @@ finland-law-mcp-server/
 │   │           ├── filaw-search-decisions.tool.ts
 │   │           ├── filaw-search-government-proposals.tool.ts
 │   │           ├── filaw-search-statutes.tool.ts
+│   │           ├── input-helpers.ts
 │   │           ├── read-batch.ts
 │   │           └── statute-schemas.ts
 │   ├── services/
@@ -182,8 +183,10 @@ finland-law-mcp-server/
 │   │   ├── finlex-catalog-cache.int.test.ts
 │   │   ├── finlex-citation.int.test.ts
 │   │   ├── finlex-clock.ts
+│   │   ├── finlex-commencement.int.test.ts
 │   │   ├── finlex-discovery.int.test.ts
 │   │   ├── finlex-document-reads.int.test.ts
+│   │   ├── finlex-enacted-scope.int.test.ts
 │   │   ├── finlex-recovery.int.test.ts
 │   │   ├── finlex-search.int.test.ts
 │   │   ├── finlex-statutes.int.test.ts

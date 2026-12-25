@@ -37,11 +37,11 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 | Tool | Description |
 |:---|:---|
-| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, type, Statute Book category, year, or in-force status |
-| `filaw_search_decisions` | Find KKO, KHO, TT, and MAO decisions by court, collection, diary number, exact keyword, or year |
-| `filaw_search_government_proposals` | Find government proposals by title or year |
+| `filaw_search_statutes` | Find consolidated or as-enacted statutes by title, keyword, type, Statute Book category, year, issue date, or in-force status |
+| `filaw_search_decisions` | Find KKO, KHO, TT, and MAO decisions by court, collection, diary number, exact keyword, year, or issue date |
+| `filaw_search_government_proposals` | Find government proposals by title, year, or issue date |
 | `filaw_lookup_citation` | Resolve statute, government proposal, and court decision citations, with cited provisions ready for `filaw_get_provision` |
-| `filaw_get_statute` | Read a statute's metadata and outline, one chapter, or its entry-into-force provisions |
+| `filaw_get_statute` | Read a statute's metadata and outline (`sections` or `chapters`), one chapter or structural part, an annex, or its entry-into-force provisions |
 | `filaw_get_provision` | Read up to ten provisions as enacted, in an adopted consolidation, or as in force on a date |
 | `filaw_list_amendments` | List a statute's amending acts with commencement dates, transitional text, and preparatory works |
 | `filaw_get_decision` | Read court decisions in full or by published section |
@@ -55,7 +55,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 - `title` (case-insensitive Finnish or Swedish substring), `keyword` (exact, case-sensitive Finlex label), `statute_type` (`act`, `decree`, `decision`, and `announcement` accept case-insensitive Finnish aliases `laki`, `asetus`, `päätös`, and `ilmoitus`), and `in_force`, plus the shared search filters under [Features](#features). Other type slugs go directly to Finlex. Check `filaw_list_reference` when an unlisted type returns no matches.
 - `collection` is `consolidated` (default) or `as_enacted` for the Statute Book; `in_force` works only on `consolidated` and fails as `unsupported_in_force_filter` otherwise
 - For Statute Book acts, `category` accepts `new_statute` or `amending_statute`. An empty first keyword page gets one retry with the first letter capitalized.
-- Rows carry `number`, `uri`, `is_in_force`, `latest_served_version`, `keywords`, and optional `has_text` (`false` for a confirmed title-only record; omitted when a search page returned only a PDF manifestation)
+- Rows carry `number`, `uri`, `page_url`, `is_in_force`, `latest_served_version`, `keywords`, optional `modified` (Finlex's last record change timestamp, not enactment date), and optional `has_text` (`false` for a confirmed title-only record; omitted when a search page returned only a PDF manifestation)
 
 ---
 
@@ -63,21 +63,21 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - `court` is required. KKO and KHO default to `precedent` and also publish `other_decision`. KHO also publishes `summary_archive`. TT and MAO each publish a single collection, `decision`. Unavailable combinations return `unsupported_decision_type`. Use an exact `keyword` or `diary_number` (for example, `S2022/77`) and the shared search filters.
 - An empty first page is retried once with the keyword's first letter capitalized, and a notice says when that matched
-- Rows carry `number`, `uri`, `keywords`, and available `ecli`, `date`, `diary_number`, and `first_paragraph`. Pass the exact `uri` to `filaw_get_decision`.
+- Rows carry `number`, `uri`, `page_url`, `keywords`, optional `modified` (Finlex's last record change timestamp, not decision date), and available `ecli`, `date`, `diary_number`, and `first_paragraph`. Pass the exact `uri` to `filaw_get_decision`.
 
 ---
 
 ### `filaw_search_government_proposals` <sub>tool</sub>
 
 - `title` (case-insensitive Finnish or Swedish substring, such as `työsopimuslain`) plus the shared search filters
-- Rows carry the HE `number`, `ministry`, `affected_statutes`, and `text_availability` (`xml`, `pdf_only`, or `unknown` when a search page ends on a PDF manifestation without fetching each expression)
+- Rows carry the HE `number`, `uri`, `page_url`, `ministry`, `affected_statutes`, optional `modified` (Finlex's last record change timestamp, not issue date), and `text_availability` (`xml`, `pdf_only`, or `unknown` when a search page ends on a PDF manifestation without fetching each expression)
 
 ---
 
 ### `filaw_lookup_citation` <sub>tool</sub>
 
-- Accepts statute numbers (`55/2001` or `SK 55/2001` for the Statute Book), exact titles, curated abbreviations with an optional provision (`TSL 7:3`), `HE 157/2000`, published KKO, KHO, TT, and MAO decision numbers, and numeric KKO/KHO ECLIs. Processes the first 25 `citations`. Set `language` to `fin` (default) or `swe`.
-- One result per citation, in input order, with `status` `found`, `ambiguous` (with `candidates`), or `not_found` (with the failing `stage`, `parse` or `lookup`, and `guidance`). KHO/HFD archive dates are checked against the Gregorian calendar at `parse`, and resolved decision citations carry an optional `notice` when Finlex's published citation number or archive date differs from the written citation.
+- Accepts statute numbers (`55/2001` or `SK 55/2001` for the Statute Book), `Title (N/YYYY)` citations, exact Finnish or Swedish titles (including Finnish genitives ending in `-lain`, `-kaaren`, or `-asetuksen`), curated abbreviations with optional provisions (`TSL 7:3`, `TSL 7:2 §`, `7 luku 3 §:n 2 mom.`), `HE 157/2000` / `HE 158/2025 vp`, published KKO, KHO, TT, and MAO decision numbers, and numeric KKO/KHO ECLIs. Processes the first 25 `citations`. Set `language` to `fin` (default) or `swe`.
+- One result per citation, in input order, with `status` `found` (including `page_url`), `ambiguous` (with `candidates`), or `not_found` (with the failing `stage`, `parse` or `lookup`, and `guidance`—including when a missed statute number exists in the other Finlex collection). KHO/HFD archive dates are checked against the Gregorian calendar at `parse`, and resolved decision citations carry an optional `notice` when Finlex's published citation number or archive date differs from the written citation.
 - A found statute citation can carry several addresses in one `provision_input`, ready to pass to `filaw_get_provision`. In `TSL 7 luku 3 §, 4 §`, both sections belong to chapter 7. Constitution citations accept `PL`, `Perustuslaki`, `Suomen perustuslaki`, and `Finlands grundlag`. Swedish court and proposal citations include `HD:2024:12`, `HFD:2024:100`, and `RP 158/2025 rd`.
 - Exact-title resolution checks up to 30 Finlex substring matches. If the title exceeds that limit, use a statute number or narrow the search with `filaw_search_statutes`.
 
@@ -85,19 +85,20 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 ### `filaw_get_statute` <sub>tool</sub>
 
-- `statute` takes a number, exact title, or curated abbreviation; `collection` is `consolidated` (default) or `as_enacted`; a consolidated read takes `asof` (default: today in Europe/Helsinki) or an exact eight-digit `version`, not both
-- Omit `part` for metadata and a compact outline with section addresses, temporal statuses, and unresolved paths and reasons; `as_enacted` outlines also include `enacting_clause` when present in the source XML. Set `include_evidence: true` for per-section evidence. Choose a chapter such as `7 luku` for wording and full evidence, or `entry_into_force` for the original commencement blocks (optionally filtered by adoption labels via `commencement_labels`, with unmatched labels listed in `missing_commencement_labels` and `notices`).
-- Read each chapter’s section rows for section wording and evidence. The chapter row carries material specific to the chapter. When acts share a title, candidates include available dates and in-force flags. An explicit `asof` can resolve the title when the dates establish a single match.
-- Metadata includes decrees issued under the act, preparatory works, corrigenda, translations (with optional `translation_type`, and `url` included only when Finlex serves a PDF file component rather than a title-only record), and the AKN download link. Chapter and commencement reads keep decree numbers and source links. Outlines also look up titles within a shared time budget. `downloads.pdf` appears when Finlex serves a confirmed PDF for the selected expression. `downloads.pdf_notice` reports inconclusive availability.
-- `status` is `found`, `not_found`, `ambiguous`, `part_not_found`, or `title_only`
+- `statute` takes a number, exact title, or curated abbreviation; `collection` is `consolidated` (default) or `as_enacted`; a consolidated read takes `asof` (default: today in Europe/Helsinki, omitted on `outline: "chapters"`) or an exact eight-digit `version`, not both
+- Omit `part` for metadata and an outline. Default `outline: "sections"` lists and dates every section and annex (`as_enacted` outlines also include `enacting_clause` when present); set `include_evidence: true` for per-section evidence. For large statutes, pass `outline: "chapters"` for fast chapter, chapterless-part, and `body` summaries (`path`, `section_count`, `first_section`, `last_section`) plus annex summaries without fetching older versions or decree titles.
+- Pass `part` to read one chapter (`7 luku`, `7 kap.`), a structural path from the outline (`part_3__chp_1`, `chp_7`, `part_4`, `body`), an annex (`liite 1`, `bilaga 1`, bare `liite`/`bilaga` when sole annex, or `attachment_1`), or `entry_into_force` for the original commencement blocks (optionally filtered via `commencement_labels`, with unmatched labels listed in `missing_commencement_labels` and `notices`).
+- Read each chapter's section rows for section wording, Finlex `editorial_notes` (separate from statutory text), and evidence. The chapter row carries material specific to the chapter, including unassigned chapter-level editorial remarks. Annex reads separate `prior_wording`, `editorial_notes`, and resolved `media_links` (such as PDF-only annexes) and report dated wording or repeal status. When acts share a title, candidates include available dates, `page_url`, and in-force flags. An explicit `asof` can resolve the title when the dates establish a single match.
+- Metadata includes `page_url` (for consolidated statutes, the `www.finlex.fi` page shows the latest consolidation and can differ from dated or exact-version wording), decrees issued under the act, preparatory works, corrigenda, translations (with optional `translation_type`, and `url` included only when Finlex serves a PDF file component rather than a title-only record), and the AKN download link. Chapter, part, annex, and commencement reads keep decree numbers and source links. `sections` outlines also look up decree titles within a shared time budget. `downloads.pdf` appears when Finlex serves a confirmed PDF for the selected expression. `downloads.pdf_notice` reports inconclusive availability.
+- `status` is `found`, `not_found` (pointing to the other collection when a statute number exists there), `ambiguous`, `part_not_found`, or `title_only`
 
 ---
 
 ### `filaw_get_provision` <sub>tool</sub>
 
-- Processes the first ten `provisions` from one statute, written (`7 luku 3 § 2 mom.`, `21:1`, `3 a §`) or as `{ chapter, section, subsection, item }`. Statute, collection, and date selection work as in `filaw_get_statute`. An unparseable address returns `invalid_provision_address` on its own row.
+- Processes the first ten `provisions` from one statute, written (`7 luku 3 § 2 mom.`, `7 luku 3 §:n 2 mom.`, `21:1`, `21:1 §`, `3 a §`) or as `{ chapter, section, subsection, item }`. Statute, collection, and date selection work as in `filaw_get_statute` (including `page_url` and cross-collection miss guidance). An unparseable address returns `invalid_provision_address` on its own row, with annex inputs directed to `filaw_get_statute` `part`.
 - A subsection's number is its printed number, its `eId` number, or its position when no omission (`– – –`) comes before it. An amending act prints a changed subsection after an omission without a number, so it has no `(n)` label, a numeric subsection address returns `not_found` with guidance to read the whole section, and an item inside it is addressed without a subsection.
-- For a dated `found` row, read `in_force_wording`. A differing source text appears in `snapshot_wording`. For `not_yet_in_force`, the adopted wording commences after the requested date. Check `predecessor` to learn whether earlier wording was established, absent, or unresolved. An established predecessor supplies `in_force_wording`. Other outcomes include `repealed`, `not_found`, `ambiguous`, and `unresolved`. An unresolved provision carries any `proven_wording` and a typed `reason` per path.
+- For a dated `found` row, read `in_force_wording`. A differing source text appears in `snapshot_wording`. For `not_yet_in_force`, the adopted wording commences after the requested date. Check `predecessor` to learn whether earlier wording was established, absent, or unresolved. An established predecessor supplies `in_force_wording`. Other outcomes include `repealed`, `not_found`, `ambiguous`, and `unresolved`. An unresolved provision carries any `proven_wording` and a typed `reason` per path. Non-absent rows also carry Finlex `editorial_notes` attached to the enclosing section when present.
 - `evidence` names the controlling act and its recorded commencement and end dates for each contributing path. Read `evidence[].commencement_label` in the top-level `commencement_blocks` table when present. Exact reads can return distinct wordings at the same address in `snapshot_variants` (omitting `label` for an unversioned original-act branch); dated reads use commencement evidence and report any pending alternatives.
 
 ---
@@ -106,7 +107,7 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 
 - A consolidated statute's amending acts, newest first; filter by recorded commencement date (`effective_from`, `effective_to`) or `status` (`adopted`, `in_force`, `expired`, `unknown`), judged as of today in Europe/Helsinki and echoed in `asof`
 - `limit` defaults to 25 and is clamped to 100; continue with `next_offset` as `offset`; `total` counts the matching acts
-- Rows carry commencement and end dates, Finlex's editorial note, published commencement and transitional text, the served consolidation label, and preparatory-work references (HE, committee report, parliamentary response)
+- Response and rows carry `page_url`; rows also carry commencement and end dates, Finlex's editorial note, published commencement and transitional text, the served consolidation label, and preparatory-work references (HE, committee report, parliamentary response)
 - Set `provision` to a section such as `7:3` to find acts whose Finnish or Swedish editorial note identifies that section. A matched row can include its `change`. Check `unscoped_rows` for acts whose notes leave a possible match unresolved. The count applies across the filtered result, including empty pages.
 - A note that names a section without its chapter (`muutt. 58 §:ää`) counts for the chapter that holds that section number in the current text. When the number appears in more than one chapter, the row stays in `unscoped_rows`.
 
@@ -117,13 +118,13 @@ The [Finland law guide](skills/finland-law-guide/SKILL.md) explains how to trace
 - Processes the first ten `decisions`, as exact Finlex URIs returned by search, published citations such as `KHO:1985-A-II-80`, `KHO 7.4.2021/H1157`, `KKO 16/2024`, `TT 2025:1`, `MAO:1/2025`, `MAO:H244/2021`, and `MAO:19/21`, numeric KKO/KHO ECLIs, or `{ court, type, year, number }` (including historical series such as `A-II-80` and letter-prefixed numbers such as `H244`). A URI selects its expression language. Other selectors use `language` (`fin` or `swe`).
 - Omit `sections` for the whole published body, or pick from `introduction`, `background`, `arguments`, `motivation`, and `decision`; requested sections the record lacks are listed in `missing_sections`
 - A cited provision with a known statute, complete addresses, and decision date can include a ready-to-call `provision_input`. Its `asof` is the decision date. A citation pointing to an act from a later year retains its source reference without a dated selector. Check which law the court applied to the underlying events.
-- Results carry the headnote, `cited_provisions` with Finlex links where resolvable, and a `notice` when a pre-1980 KKO record has only a heading or short summary or when Finlex's published citation number or KHO/HFD archive date differs from the written citation. KHO/HFD archive dates are validated against the Gregorian calendar at `parse`. A `not_found` row gives `stage` (`parse` or `lookup`) and `guidance`, with `unsupported_decision_type` where applicable.
+- Results carry `page_url`, the headnote, `cited_provisions` with Finlex links where resolvable, and a `notice` when a pre-1980 KKO record has only a heading or short summary or when Finlex's published citation number or KHO/HFD archive date differs from the written citation. KHO/HFD archive dates are validated against the Gregorian calendar at `parse`. A `not_found` row gives `stage` (`parse` or `lookup`) and `guidance`, with `unsupported_decision_type` where applicable.
 
 ---
 
 ### `filaw_get_government_proposal` <sub>tool</sub>
 
-- `proposal` as `HE 157/2000` or `157/2000`, in `fin` or `swe`. Omit `part` for the heading outline, then pass a heading `selector` or exact, unique heading. Both outline rows and ambiguous candidates carry published `num` when present, one-based `level` within the outline group, and part size in characters.
+- `proposal` as `HE 157/2000`, `HE 158/2025 vp`, `RP 157/2000 rd`, or `157/2000`, in `fin` or `swe`. Omit `part` for the heading outline, then pass a heading `selector` or exact, unique heading. Found results include `page_url`; both outline rows and ambiguous candidates carry published `num` when present, one-based `level` within the outline group, and part size in characters.
 - Use `max_level` to limit outline depth, or `parent` with a heading selector to see its descendants. The filters combine and keep the original selectors. For an empty XML body the detail tool checks whether Finlex serves a separate PDF.
 - `status` is `outline`, `part`, `ambiguous` (repeated heading, with `candidates`), `part_not_found`, `pdf_only` (with the Finlex PDF `url`), `text_unavailable`, or `not_found`; a number without a four-digit year fails as `invalid_proposal`
 
@@ -142,15 +143,16 @@ Finlex-specific:
 
 - Keyless Finlex Open Data API: consolidated statutes, the Statute Book, KKO, KHO, TT, and MAO decisions, government proposals, and translation links, in Finnish and Swedish
 - The Statute Book (`as_enacted`) holds the authentic enacted wording. Consolidations are informational and can include adopted amendments before they take effect, so dated reads rebuild in-force wording path by path from commencement evidence and return `unresolved` where that evidence runs out
-- Search covers titles and metadata; Finlex Open Data has no full-text search. The three search tools share `language` (`fin` default or `swe`), `start_year`, `end_year`, `published_since`, and `limit` (default 5, clamped to 10). Pages run oldest first and continue with `next_cursor`; Finlex reports no total
+- Search covers titles and metadata; Finlex Open Data has no full-text search. The three search tools share `language` (`fin` default or `swe`), `order` (`number` default oldest first, or `recently_changed` for newest Finlex record changes first), `start_year`, `end_year`, `issued_on` (`YYYY-MM-DD`), `published_since`, and `limit` (default 5, clamped to 10). Pages continue with `next_cursor`; Finlex reports no total
 - One request queue per process: requests start at least one second apart with at most three in flight, a Finlex rate limit holds every caller behind a shared cooldown, and a call that cannot be queued fails as `RateLimited` with a `retryAfter` delay
 - Responses are capped after decompression at 8 MiB per document and 16 MiB per search page. An oversized page is read one document at a time, and an oversized document fails as `finlex_response_too_large`. Parsed documents are cached for up to ten minutes
 
 Agent-friendly output:
 
-- Provenance on every result: the Finlex attribution and license, exact expression URIs, and the adoption labels behind each statute read (`expression_version`, `latest_version`, `first_served_version`)
+- Provenance on every result: the Finlex attribution and license, exact expression URIs, human-readable `www.finlex.fi` `page_url` links, and the adoption labels behind each statute read (`expression_version`, `latest_version`, `first_served_version`)
 - Per-item outcomes: `filaw_lookup_citation`, `filaw_get_provision`, and `filaw_get_decision` preserve ordering and duplicates. Inputs beyond the applied cap appear in `deferred`, with a notice. Missing or unparseable selectors return their own result and guidance.
-- Dated evidence: dated reads carry path-specific statuses and typed `unresolved` reasons. Chapter and provision reads include evidence connecting the wording to controlling acts and commencement blocks. Link-only changes preserve the visible wording, and an amendment with confirmed changes elsewhere does not create a conflict at the selected path.
+- Dated evidence: dated reads carry path-specific statuses and typed `unresolved` reasons. Chapter, annex, and provision reads include evidence connecting the wording to controlling acts and commencement blocks. Link-only changes preserve the visible wording, and an amendment with confirmed changes elsewhere does not create a conflict at the selected path.
+- Readable legal Markdown: Akoma Ntoso tables render as GFM pipe tables (with captions and cell spans), `<sup>`/`<sub>` render inline, and `<authorialNote>` footnotes render with inline markers and flushed note bodies.
 - Call-level errors provide stable reasons and recovery hints for incompatible selectors, invalid ranges or cursors, unexpected Finlex payloads, and oversized responses.
 - Lossless text: `content[]` carries the same data as `structuredContent`, evidence and source links included
 
@@ -249,7 +251,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Ten tools, plus the statute schemas three of them share. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`), shared statute schemas, and blank-tolerant input helpers. |
 | `src/services/finlex` | Finlex service layer: paced transport, route validation, Akoma Ntoso XML parsing, citation grammar, search, and statute version history. |
 | `tests/` | Fixture-backed integration tests. |
 | `docs/` | Design notes, including effective-date reconstruction and Finlex source constraints, and the generated project tree. |
