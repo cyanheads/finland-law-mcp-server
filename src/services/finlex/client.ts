@@ -11,7 +11,13 @@ import { collectionUrl, documentPath, documentUrl, expressionKey, type Filters }
 import { sourceShapeError } from './source-shape-error.js';
 import { attr, desc, expressionUri, first, parseDocuments } from './xml.js';
 
-const listSchema = z.array(z.object({ akn_uri: z.string(), status: z.string().optional() }));
+const listSchema = z.array(
+  z.object({
+    akn_uri: z.string(),
+    modified: z.string().optional(),
+    status: z.string().optional(),
+  }),
+);
 const maxCacheEntries = 64;
 const maxCachedSourceBytes = 24 * 1024 * 1024;
 const cacheTtlMs = 600_000;
@@ -136,7 +142,8 @@ export async function listDocuments(
   type: string,
   params: Filters,
   signal: AbortSignal,
-): Promise<{ akn_uri: string; status?: string }[]> {
+  options: { retries?: number; attemptTimeoutMs?: number } = {},
+): Promise<{ akn_uri: string; modified?: string; status?: string }[]> {
   return await request(
     collectionUrl(type, params, true),
     'application/json',
@@ -152,15 +159,19 @@ export async function listDocuments(
       }
       const result = listSchema.safeParse(json);
       if (!result.success) throw sourceShapeError('Finlex returned an invalid document list.');
-      return result.data.map(({ akn_uri, status }) => {
+      return result.data.map(({ akn_uri, modified, status }) => {
         const path = documentPath(akn_uri);
         if (path?.split('/')[4] !== type || path.endsWith('@latest')) {
           throw sourceShapeError('Finlex returned an invalid expression URI in its document list.');
         }
-        return { akn_uri, ...(status !== undefined && { status }) };
+        return {
+          akn_uri,
+          ...(modified !== undefined && { modified }),
+          ...(status !== undefined && { status }),
+        };
       });
     },
-    { limitBytes: responseLimits.list },
+    { limitBytes: responseLimits.list, ...options },
   );
 }
 

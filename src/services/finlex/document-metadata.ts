@@ -4,6 +4,7 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
+import { finlexPageUrl } from './routes.js';
 import { attr, children, desc, expressionUri, first, plain } from './xml.js';
 
 export const credit =
@@ -38,6 +39,7 @@ export function referencedLabel(root: Element, tag: string): string | undefined 
 
 export const decisionSummarySchema = z.object({
   uri: z.string().describe('Canonical decision expression URI.'),
+  page_url: z.string().optional().describe('Human-readable Finlex web page URL for this decision.'),
   number: z.string().describe('Published decision number or its year and identifier.'),
   ecli: z.string().optional().describe('European Case Law Identifier when published.'),
   date: z.string().optional().describe('Issue date from the court.'),
@@ -60,9 +62,11 @@ export function decisionSummary(root: Element): z.infer<typeof decisionSummarySc
       'value',
     );
   const uri = expressionUri(root);
+  const page_url = finlexPageUrl(uri);
   const introduction = first(first(root, 'judgmentBody'), 'introduction');
   return {
     uri,
+    ...(page_url && { page_url }),
     number: publishedDecisionNumber(root) || uri.split('/').slice(-3, -1).join('/'),
     ecli: alias('ecli'),
     date: issueDate(root),
@@ -74,6 +78,10 @@ export function decisionSummary(root: Element): z.infer<typeof decisionSummarySc
 
 export const proposalSummarySchema = z.object({
   uri: z.string().describe('Canonical expression URI.'),
+  page_url: z
+    .string()
+    .optional()
+    .describe('Human-readable Finlex web page URL for this government proposal.'),
   number: z.string().describe('Government proposal identifier in HE number/year form.'),
   title: z.string().optional().describe('Title in the selected language.'),
   date: z.string().optional().describe('Issue date recorded by Finlex.'),
@@ -100,12 +108,14 @@ export function proposalSummary(
   options: { fromPage?: boolean } = {},
 ): z.infer<typeof proposalSummarySchema> {
   const uri = expressionUri(root);
+  const page_url = finlexPageUrl(uri);
   const [year, number] = uri.split('/').slice(-3);
   const main = first(root, 'mainBody');
   const hasText = children(main).some((node) => node.localName !== 'componentRef' && plain(node));
   const pdfManifestation = attr(first(root, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
   return {
     uri,
+    ...(page_url && { page_url }),
     number: `HE ${number}/${year}`,
     title: documentTitle(root),
     date: issueDate(root),

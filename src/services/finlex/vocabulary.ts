@@ -4,22 +4,16 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { blankAsUndefined } from '../../mcp-server/tools/definitions/input-helpers.js';
 
 /** Original languages available to the retrieval tools. */
 export const languages = ['fin', 'swe'] as const;
 export type Language = (typeof languages)[number];
 
-/** Request language. A blank value, as form clients send for an unset choice, defaults to Finnish. */
-export const inputLanguage = z
-  .union([
-    z
-      .literal('')
-      .transform(() => 'fin' as const)
-      .describe('Blank defaults to Finnish.'),
-    z.enum(languages).describe('Finlex expression language.'),
-  ])
-  .default('fin')
-  .describe('Finnish fin or Swedish swe.');
+/** Request language. A blank or whitespace value, as form clients send for an unset choice, defaults to Finnish. */
+export const inputLanguage = blankAsUndefined(z.enum(languages).default('fin')).describe(
+  'Finnish fin or Swedish swe.',
+);
 
 /** Map public statute selectors to Finlex act collection slugs. */
 export const statuteSlugs = {

@@ -12,6 +12,7 @@ import {
 } from '../../../services/finlex/document-metadata.js';
 import {
   changeStatus,
+  recordModified,
   searchDocuments,
   searchFilters,
   searchPageFields,
@@ -23,7 +24,7 @@ import { proposalSlug } from '../../../services/finlex/vocabulary.js';
 export const searchGovernmentProposalsTool = tool('filaw_search_government_proposals', {
   title: 'Search Finnish Government Proposals',
   description:
-    'Find government proposals by Finnish or Swedish title substring, year, or publication change date. Results start with the oldest matches. Use filaw_get_government_proposal to read a proposal.',
+    'Find government proposals by Finnish or Swedish title substring, year, exact issue date, or publication change date. Results default to oldest first by year and number; set order to recently_changed for newest Finlex record changes first (modified is when Finlex last changed the record, not when the proposal was issued). Use filaw_get_government_proposal to read a proposal.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
     title: searchText.describe('Case-insensitive Finnish or Swedish title substring.'),
@@ -33,7 +34,7 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
     items: z
       .array(
         proposalSummarySchema
-          .extend({ change_status: changeStatus })
+          .extend({ modified: recordModified, change_status: changeStatus })
           .describe('One government proposal expression and its published metadata.'),
       )
       .describe('Matching government proposal expressions in Finlex list order.'),
@@ -99,8 +100,9 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
       );
     }
     return {
-      items: rows.map(({ node, fromPage, change_status }) => ({
+      items: rows.map(({ node, fromPage, change_status, modified }) => ({
         ...proposalSummary(node, { fromPage }),
+        ...(modified !== undefined && { modified }),
         change_status,
       })),
       limit,

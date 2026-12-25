@@ -12,6 +12,7 @@ import {
 } from '../../../services/finlex/document-metadata.js';
 import {
   changeStatus,
+  recordModified,
   searchDocuments,
   searchFilters,
   searchPageFields,
@@ -23,12 +24,13 @@ import {
   decisionType,
   decisionTypes,
 } from '../../../services/finlex/vocabulary.js';
+import { blankAsUndefined } from './input-helpers.js';
 
 /** Search the selected court collection and expose the published first headnote paragraph. */
 export const searchDecisionsTool = tool('filaw_search_decisions', {
   title: 'Search Finnish Court Decisions',
   description:
-    'Find KKO, KHO, TT, or MAO decisions by exact Finlex keyword, diary number, year, or publication change date. Results start with the oldest matches. Pass a result URI to filaw_get_decision to read it.',
+    'Find KKO, KHO, TT, or MAO decisions by exact Finlex keyword, diary number, year, exact issue date, or publication change date. Results default to oldest first by year and number; set order to recently_changed for newest Finlex record changes first (modified is when Finlex last changed the record, not when the court decided it). Pass a result URI to filaw_get_decision to read it.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
     court: z
@@ -36,12 +38,9 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
       .describe(
         'Supreme Court (KKO), Supreme Administrative Court (KHO), Labour Court (TT), or Market Court (MAO).',
       ),
-    type: z
-      .enum(decisionTypes)
-      .optional()
-      .describe(
-        'Defaults to precedent for KKO and KHO or decision for TT and MAO. The summary archive is available only for KHO.',
-      ),
+    type: blankAsUndefined(z.enum(decisionTypes).optional()).describe(
+      'Defaults to precedent for KKO and KHO or decision for TT and MAO. The summary archive is available only for KHO.',
+    ),
     keyword: searchText.describe(
       'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
     ),
@@ -52,7 +51,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
     items: z
       .array(
         decisionSummarySchema
-          .extend({ change_status: changeStatus })
+          .extend({ modified: recordModified, change_status: changeStatus })
           .describe('One decision expression and its published metadata.'),
       )
       .describe('Matching decisions in Finlex list order.'),
@@ -139,7 +138,11 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
       );
     }
     return {
-      items: rows.map(({ node, change_status }) => ({ ...decisionSummary(node), change_status })),
+      items: rows.map(({ node, change_status, modified }) => ({
+        ...decisionSummary(node),
+        ...(modified !== undefined && { modified }),
+        change_status,
+      })),
       limit,
       next_cursor,
       source: credit,

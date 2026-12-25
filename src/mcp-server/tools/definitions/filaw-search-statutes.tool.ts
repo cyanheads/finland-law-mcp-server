@@ -11,10 +11,10 @@ import {
   keywords,
   referencedLabel,
 } from '../../../services/finlex/document-metadata.js';
-import { documentPath } from '../../../services/finlex/routes.js';
+import { documentPath, finlexPageUrl } from '../../../services/finlex/routes.js';
 import {
-  blankFilter,
   changeStatus,
+  recordModified,
   searchDocuments,
   searchFilters,
   searchPageFields,
@@ -28,10 +28,12 @@ import {
   statuteTypes,
 } from '../../../services/finlex/vocabulary.js';
 import { attr, expressionUri, first } from '../../../services/finlex/xml.js';
+import { blankAsUndefined, blankBoolean } from './input-helpers.js';
 
 const statuteRow = z.object({
   number: z.string().describe('Canonical statute number/year, including any legacy suffix.'),
   uri: z.string().describe('Exact Finlex expression URI.'),
+  page_url: z.string().optional().describe('Human-readable Finlex web page URL for this statute.'),
   title: z.string().optional().describe('Title in the requested language.'),
   type: z.string().optional().describe('Statute type recorded by Finlex.'),
   is_in_force: z.boolean().optional().describe('Finlex in-force metadata for this expression.'),
@@ -46,6 +48,7 @@ const statuteRow = z.object({
     .describe(
       'Whether Finlex supplies statute text in this expression. Omitted when the search page returned only a PDF manifestation and text availability was not determined.',
     ),
+  modified: recordModified,
   change_status: changeStatus,
 });
 
@@ -53,40 +56,31 @@ const statuteRow = z.object({
 export const searchStatutesTool = tool('filaw_search_statutes', {
   title: 'Search Finnish Statutes',
   description:
-    'Find Finnish statutes by title substring, exact Finlex keyword, year, statute type, or Statute Book category. Search uses title and metadata filters. Results start with the oldest matches. Use filaw_get_statute to read a result.',
+    'Find Finnish statutes by title substring, exact Finlex keyword, year, exact issue date, statute type, or Statute Book category. Search uses title and metadata filters. Results default to oldest first by year and number; set order to recently_changed for newest Finlex record changes first (modified is when Finlex last changed the record, not when the statute was enacted). Use filaw_get_statute to read a result.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
-    collection: z
-      .enum(['consolidated', 'as_enacted'])
-      .default('consolidated')
-      .describe('Consolidated statutes or the Statute Book as enacted.'),
+    collection: blankAsUndefined(
+      z.enum(['consolidated', 'as_enacted']).default('consolidated'),
+    ).describe('Consolidated statutes or the Statute Book as enacted.'),
     title: searchText.describe('Case-insensitive Finnish or Swedish title substring.'),
     keyword: searchText.describe(
       'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
     ),
-    category: z
-      .enum(Object.keys(statuteCategories) as (keyof typeof statuteCategories)[])
-      .optional()
-      .describe('Filter new_statute or amending_statute in the as_enacted collection.'),
-    statute_type: z
-      .union([
-        blankFilter,
-        z
-          .string()
-          .trim()
-          .regex(/^[\p{L}]+(?:-[\p{L}]+)*$/u)
-          .describe('Letters separated by optional hyphens.'),
-      ])
-      .optional()
-      .describe(
-        'Finlex statute type slug (act, decree, decision, announcement) or Finnish alias (laki, asetus, päätös, ilmoitus). See filaw_list_reference.',
-      ),
-    in_force: z
-      .boolean()
-      .optional()
-      .describe(
-        'Filter by Finlex in-force metadata. Available only for the consolidated collection.',
-      ),
+    category: blankAsUndefined(
+      z.enum(Object.keys(statuteCategories) as (keyof typeof statuteCategories)[]).optional(),
+    ).describe('Filter new_statute or amending_statute in the as_enacted collection.'),
+    statute_type: blankAsUndefined(
+      z
+        .string()
+        .trim()
+        .regex(/^[\p{L}]+(?:-[\p{L}]+)*$/u)
+        .optional(),
+    ).describe(
+      'Finlex statute type slug (act, decree, decision, announcement) or Finnish alias (laki, asetus, päätös, ilmoitus). See filaw_list_reference.',
+    ),
+    in_force: blankBoolean(z.boolean().optional()).describe(
+      'Filter by Finlex in-force metadata. Available only for the consolidated collection.',
+    ),
   }),
   output: z.object({
     ...searchPageFields,
@@ -173,11 +167,12 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       },
       ctx.signal,
     );
-    const items = rows.map(({ node, fromPage, change_status }) => {
+    const items = rows.map(({ node, fromPage, change_status, modified }) => {
       const uri = expressionUri(node);
       const [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
       if (!year || !number)
         throw sourceShapeError('Finlex returned a statute without a year and number.');
+      const page_url = finlexPageUrl(uri);
       const force = attr(first(first(node, 'proprietary'), 'isInForce'), 'value');
       const hasText = statuteHasText(node);
       const pdfStubFromPage =
@@ -185,12 +180,14 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       return {
         number: `${number}/${year}`,
         uri,
+        ...(page_url && { page_url }),
         title: documentTitle(node),
         type: referencedLabel(node, 'typeStatute'),
         is_in_force: force === 'true' ? true : force === 'false' ? false : undefined,
         latest_served_version: input.collection === 'consolidated' ? statuteLabel(uri) : undefined,
         keywords: keywords(node),
         ...(pdfStubFromPage ? {} : { has_text: hasText }),
+        ...(modified !== undefined && { modified }),
         change_status,
       };
     });

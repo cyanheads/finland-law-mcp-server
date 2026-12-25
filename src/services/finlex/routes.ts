@@ -9,6 +9,7 @@ import {
   decisionSlug,
   decisionSlugs,
   decisionTypes,
+  type Language,
   languages,
   proposalSlug,
   statuteSlugs,
@@ -23,6 +24,59 @@ export const decisionNumber = '(?:(?:[A-Z](?:-I{1,3})?|I{1,3})-|[A-Z])?[0-9]+';
 
 /** Base URL for Finlex's open-data API and source links. */
 export const finlexApiBase = 'https://opendata.finlex.fi/finlex/avoindata/v1';
+const finlexPageBase = 'https://www.finlex.fi';
+const finlexPagePaths: ReadonlyMap<string, Readonly<Record<Language, string>>> = new Map([
+  [statuteSlugs.consolidated, { fin: 'lainsaadanto', swe: 'lagstiftning' }],
+  [
+    statuteSlugs.as_enacted,
+    { fin: 'lainsaadanto/saadoskokoelma', swe: 'lagstiftning/forfattningssamling' },
+  ],
+  [proposalSlug, { fin: 'hallituksen-esitykset', swe: 'regeringspropositioner' }],
+  [
+    decisionSlugs.KKO.precedent,
+    {
+      fin: 'oikeuskaytanto/korkein-oikeus/ennakkopaatokset',
+      swe: 'rattspraxis/hogsta-domstolen/prejudikat',
+    },
+  ],
+  [
+    decisionSlugs.KKO.other_decision,
+    {
+      fin: 'oikeuskaytanto/korkein-oikeus/muut-paatokset',
+      swe: 'rattspraxis/hogsta-domstolen/andra-avgoranden',
+    },
+  ],
+  [
+    decisionSlugs.KHO.precedent,
+    {
+      fin: 'oikeuskaytanto/korkein-hallinto-oikeus/ennakkopaatokset',
+      swe: 'rattspraxis/hogsta-forvaltningsdomstolen/prejudikat',
+    },
+  ],
+  [
+    decisionSlugs.KHO.other_decision,
+    {
+      fin: 'oikeuskaytanto/korkein-hallinto-oikeus/muut-paatokset',
+      swe: 'rattspraxis/hogsta-forvaltningsdomstolen/andra-beslut',
+    },
+  ],
+  [
+    decisionSlugs.KHO.summary_archive,
+    {
+      fin: 'oikeuskaytanto/korkein-hallinto-oikeus/lyhyet-ratkaisuselosteet',
+      swe: 'rattspraxis/hogsta-forvaltningsdomstolen/korta-referat',
+    },
+  ],
+  [
+    decisionSlugs.TT.decision,
+    { fin: 'oikeuskaytanto/tyotuomioistuin', swe: 'rattspraxis/arbetsdomstolen' },
+  ],
+  [
+    decisionSlugs.MAO.decision,
+    { fin: 'oikeuskaytanto/markkinaoikeus', swe: 'rattspraxis/marknadsdomstolen' },
+  ],
+]);
+const statuteWorkPattern = /^\/akn\/fi\/act\/statute\/(\d{4})\/(\d+(?:-\d+)?)$/;
 const acts = new Set<string>([...Object.values(statuteSlugs), translationSlug]);
 const courts = new Set<string>(Object.values(decisionSlugs).flatMap(Object.values));
 const originalLanguages = new Set<string>(languages);
@@ -35,9 +89,11 @@ const seriesNumber = /[A-Z]/u;
 const commonFilters = new Set([
   'limit',
   'lastSeen',
+  'lastSeenModified',
   'sortBy',
   'startYear',
   'endYear',
+  'dateIssued',
   'langAndVersion',
   'publishedSince',
 ]);
@@ -92,6 +148,35 @@ export function documentUrl(path: string): URL {
   return new URL(finlexApiBase + expressionKey(path));
 }
 
+/**
+ * Map a validated Finlex expression URI (or work-level Statute Book URI with a language) to its
+ * human-readable `www.finlex.fi` web page URL. Returns `undefined` for translations or
+ * unsupported URIs.
+ */
+export function finlexPageUrl(uri: string, language?: Language): string | undefined {
+  let slug: string | undefined;
+  let lang: string | undefined;
+  let year: string | undefined;
+  let number: string | undefined;
+  const path = documentPath(uri);
+  if (path) {
+    let expression: string | undefined;
+    [, , , , slug, year, number, expression] = path.split('/');
+    lang = expression?.split('@')[0];
+  } else if (language === 'fin' || language === 'swe') {
+    const stripped = uri.replace(absolutePrefix, '');
+    const match = statuteWorkPattern.exec(stripped);
+    if (!match || match[0] !== stripped) return undefined;
+    [, year, number] = match;
+    slug = statuteSlugs.as_enacted;
+    lang = language;
+  }
+  if (!slug || !year || !number || (lang !== 'fin' && lang !== 'swe')) return undefined;
+  const segments = finlexPagePaths.get(slug);
+  if (!segments) return undefined;
+  return `${finlexPageBase}/${lang === 'swe' ? 'sv' : 'fi'}/${segments[lang]}/${year}/${number}`;
+}
+
 function supportsFilter(type: string, key: string, list: boolean): boolean {
   if (commonFilters.has(key)) return true;
   switch (key) {
@@ -138,8 +223,8 @@ export function collectionUrl(type: string, filters: Filters, list: boolean): UR
       url.searchParams.set(key, path);
       continue;
     }
-    if (key === 'sortBy' && value !== 'number') {
-      throw invalidParams('Finlex search supports only the number sort order.');
+    if (key === 'sortBy' && value !== 'number' && value !== 'modified') {
+      throw invalidParams('Finlex search supports only the number and modified sort orders.');
     }
     url.searchParams.set(key, String(value));
   }

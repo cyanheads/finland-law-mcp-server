@@ -3,13 +3,26 @@
  * @module tests/integration/finlex-search.int.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { validateDefinitions } from '@cyanheads/mcp-ts-core/linter';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
+import { getGovernmentProposalTool } from '@/mcp-server/tools/definitions/filaw-get-government-proposal.tool.js';
 import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { searchDecisionsTool } from '@/mcp-server/tools/definitions/filaw-search-decisions.tool.js';
 import { searchGovernmentProposalsTool } from '@/mcp-server/tools/definitions/filaw-search-government-proposals.tool.js';
 import { searchStatutesTool } from '@/mcp-server/tools/definitions/filaw-search-statutes.tool.js';
+import {
+  blankAsUndefined,
+  blankBoolean,
+  blankNumber,
+  blankPositiveDate,
+  blankStringArray,
+} from '@/mcp-server/tools/definitions/input-helpers.js';
+import { collectionUrl, finlexPageUrl } from '@/services/finlex/routes.js';
 import {
   base,
   courtRoot,
@@ -203,6 +216,7 @@ describe('Finlex search contracts', () => {
     expect(data.items).toEqual([
       {
         uri,
+        page_url: 'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/2020/40',
         number: 'KKO:2020:40',
         ecli: 'ECLI:FI:KKO:2020:40',
         date: '2020-04-01',
@@ -264,6 +278,7 @@ describe('Finlex search contracts', () => {
     expect(data.items[0]).toEqual({
       number: '76/2003',
       uri,
+      page_url: 'https://www.finlex.fi/fi/lainsaadanto/2003/76',
       title: 'Työlaki',
       has_text: false,
       is_in_force: false,
@@ -475,6 +490,7 @@ describe('Finlex search contracts', () => {
       {
         number: '24/2003',
         uri: titleOnlyUri,
+        page_url: 'https://www.finlex.fi/fi/lainsaadanto/2003/24',
         title:
           'Valtioneuvoston asetus vuonna 2003 kertyvien työnantajan sosiaaliturvamaksujen jakautumasta',
         type: 'Asetus',
@@ -661,5 +677,597 @@ describe('Finlex search contracts', () => {
     expect(
       http.calls.slice(mixStart).some(({ request }) => request.url === base + mixPdfPage),
     ).toBe(false);
+  });
+
+  it('paginates recently_changed across shared timestamps, forwards issued_on, and binds both to the cursor', async () => {
+    const p1 = `${proposalRoot}/2026/70/fin@`;
+    const p2 = `${proposalRoot}/2026/355/fin@`;
+    const p3 = `${proposalRoot}/2026/174/fin@`;
+    const sharedModified = '2026-12-23T11:05:58+02:00';
+    const nextModified = '2026-12-18T07:44:19+02:00';
+    const url = base + proposalRoot;
+    const baseQuery = 'limit=2&langAndVersion=fin%40&sortBy=modified&dateIssued=2026-12-23';
+    const page2Query = `${baseQuery}&lastSeen=${encodeURIComponent(p2)}&lastSeenModified=${encodeURIComponent(sharedModified)}`;
+    http.route(
+      {
+        match: `${url}/list?${baseQuery}`,
+        respond: Response.json([
+          { akn_uri: base + p1, modified: sharedModified, status: 'MODIFIED' },
+          { akn_uri: base + p2, modified: sharedModified, status: 'NEW' },
+        ]),
+      },
+      {
+        match: `${url}?${baseQuery}`,
+        respond: page(
+          expression(
+            p1,
+            '<preface><docTitle>Esitys 70</docTitle></preface><mainBody><p>A</p></mainBody>',
+          ),
+          expression(
+            p2,
+            '<preface><docTitle>Esitys 355</docTitle></preface><mainBody><p>B</p></mainBody>',
+          ),
+        ),
+      },
+      {
+        match: `${url}/list?${page2Query}`,
+        respond: Response.json([
+          { akn_uri: base + p3, modified: nextModified, status: 'MODIFIED' },
+        ]),
+      },
+      {
+        match: `${url}?${page2Query}`,
+        respond: page(
+          expression(
+            p3,
+            '<preface><docTitle>Esitys 174</docTitle></preface><mainBody><p>C</p></mainBody>',
+          ),
+        ),
+      },
+    );
+
+    const first = await runToolContract(searchGovernmentProposalsTool, {
+      order: 'recently_changed',
+      issued_on: '2026-12-23',
+      limit: 2,
+    });
+    expectTextParity(first);
+    const firstData = searchGovernmentProposalsTool.output.parse(first.structuredContent);
+    expect(
+      firstData.items.map(({ uri, page_url, modified }) => ({ uri, page_url, modified })),
+    ).toEqual([
+      {
+        uri: p1,
+        page_url: 'https://www.finlex.fi/fi/hallituksen-esitykset/2026/70',
+        modified: sharedModified,
+      },
+      {
+        uri: p2,
+        page_url: 'https://www.finlex.fi/fi/hallituksen-esitykset/2026/355',
+        modified: sharedModified,
+      },
+    ]);
+    expect(firstData.next_cursor).toEqual(expect.any(String));
+
+    const orderChanged = await runToolContract(searchGovernmentProposalsTool, {
+      order: 'number',
+      issued_on: '2026-12-23',
+      limit: 2,
+      cursor: firstData.next_cursor,
+    });
+    expect(orderChanged.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'cursor_mismatch' } },
+    });
+
+    const dateChanged = await runToolContract(searchGovernmentProposalsTool, {
+      order: 'recently_changed',
+      issued_on: '2026-12-22',
+      limit: 2,
+      cursor: firstData.next_cursor,
+    });
+    expect(dateChanged.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'cursor_mismatch' } },
+    });
+
+    const second = await runToolContract(searchGovernmentProposalsTool, {
+      order: 'recently_changed',
+      issued_on: '2026-12-23',
+      limit: 2,
+      cursor: firstData.next_cursor,
+    });
+    expectTextParity(second);
+    const secondData = searchGovernmentProposalsTool.output.parse(second.structuredContent);
+    expect(secondData.items).toMatchObject([
+      {
+        uri: p3,
+        page_url: 'https://www.finlex.fi/fi/hallituksen-esitykset/2026/174',
+        modified: nextModified,
+      },
+    ]);
+    expect(secondData.next_cursor).toBeUndefined();
+    expect(http.calls).toHaveLength(4);
+  });
+
+  it('supports recently_changed and issued_on on statute and decision searches with page_url and modified', async () => {
+    const statuteRoot = '/akn/fi/act/statute-consolidated';
+    const statuteUri = `${statuteRoot}/2001/55/fin@20260412`;
+    const statuteMod = '2026-10-16T13:47:36+03:00';
+    const statuteQuery =
+      'limit=1&langAndVersion=fin%40latest&sortBy=modified&dateIssued=2001-01-26';
+    const decisionUri = `${courtRoot}/2024/12/fin@`;
+    const decisionMod = '2026-05-12T10:15:00+03:00';
+    const decisionQuery = 'limit=1&langAndVersion=fin%40&sortBy=modified&dateIssued=2024-02-13';
+    http.route(
+      {
+        match: `${base + statuteRoot}/list?${statuteQuery}`,
+        respond: Response.json([{ akn_uri: base + statuteUri, modified: statuteMod }]),
+      },
+      {
+        match: `${base + statuteRoot}?${statuteQuery}`,
+        respond: page(
+          expression(
+            statuteUri,
+            '<preface><docTitle>Työsopimuslaki</docTitle></preface><body><p>Laki.</p></body>',
+          ),
+        ),
+      },
+      {
+        match: `${base + courtRoot}/list?${decisionQuery}`,
+        respond: Response.json([{ akn_uri: base + decisionUri, modified: decisionMod }]),
+      },
+      {
+        match: `${base + courtRoot}?${decisionQuery}`,
+        respond: page(
+          expression(decisionUri, '<header><docNumber>KKO:2024:12</docNumber></header>', {
+            work: '<FRBRdate name="dateIssued" date="2024-02-13"/>',
+          }),
+        ),
+      },
+    );
+
+    const statuteRun = await runToolContract(searchStatutesTool, {
+      order: 'recently_changed',
+      issued_on: '2001-01-26',
+      limit: 1,
+    });
+    expectTextParity(statuteRun);
+    const statuteData = searchStatutesTool.output.parse(statuteRun.structuredContent);
+    expect(statuteData.items).toMatchObject([
+      {
+        number: '55/2001',
+        uri: statuteUri,
+        page_url: 'https://www.finlex.fi/fi/lainsaadanto/2001/55',
+        modified: statuteMod,
+      },
+    ]);
+    expect(statuteData.next_cursor).toEqual(expect.any(String));
+
+    const decisionRun = await runToolContract(searchDecisionsTool, {
+      court: 'KKO',
+      order: 'recently_changed',
+      issued_on: '2024-02-13',
+      limit: 1,
+    });
+    expectTextParity(decisionRun);
+    const decisionData = searchDecisionsTool.output.parse(decisionRun.structuredContent);
+    expect(decisionData.items).toMatchObject([
+      {
+        uri: decisionUri,
+        page_url: 'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/2024/12',
+        number: 'KKO:2024:12',
+        date: '2024-02-13',
+        modified: decisionMod,
+      },
+    ]);
+    expect(decisionData.next_cursor).toEqual(expect.any(String));
+    expect(http.calls).toHaveLength(4);
+  });
+
+  it('rejects impossible issued_on dates pre-I/O and rejects missing modified on recently_changed full pages', async () => {
+    for (const badDate of ['2026-02-30', '0000-01-01', '2026-13-01']) {
+      const rejected = await runToolContract(searchStatutesTool, { issued_on: badDate });
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+      });
+    }
+    expect(http.calls).toHaveLength(0);
+
+    const uri = '/akn/fi/act/statute-consolidated/2018/1329/fin@20261194';
+    http.route({
+      match: `${base}/akn/fi/act/statute-consolidated/list?limit=1&langAndVersion=fin%40latest&sortBy=modified`,
+      respond: Response.json([{ akn_uri: base + uri }]),
+    });
+    const missingMod = await runToolContract(searchStatutesTool, {
+      order: 'recently_changed',
+      limit: 1,
+    });
+    expect(missingMod).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.SerializationError,
+          data: { reason: 'unexpected_source_shape' },
+        },
+      },
+    });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('propagates modified on diary_number decision searches without adding modified to read schemas', async () => {
+    const uri = `${courtRoot}/2024/12/fin@`;
+    const modified = '2026-05-12T10:15:00+03:00';
+    http.route(
+      {
+        match: `${base + courtRoot}/list?limit=5&langAndVersion=fin%40&sortBy=number&diaryNumber=S2023%2F12`,
+        respond: Response.json([{ akn_uri: base + uri, modified }]),
+      },
+      {
+        match: base + uri,
+        respond: new Response(
+          expression(uri, '<header><docNumber>KKO:2024:12</docNumber></header>', {
+            work: '<FRBRalias name="diaryNumber" value="S2023/12"/><FRBRdate name="dateIssued" date="2024-02-13"/>',
+          }),
+        ),
+      },
+    );
+    const run = await runToolContract(searchDecisionsTool, {
+      court: 'KKO',
+      diary_number: 'S2023/12',
+    });
+    expectTextParity(run);
+    const data = searchDecisionsTool.output.parse(run.structuredContent);
+    expect(data.items[0]).toMatchObject({
+      uri,
+      page_url: 'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/2024/12',
+      date: '2024-02-13',
+      modified,
+    });
+    // Shared read schemas must not carry modified.
+    const decisionFound = getDecisionTool.output.shape.decisions.element.options[1];
+    expect(Object.hasOwn(decisionFound.shape, 'modified')).toBe(false);
+    const proposalOutline = getGovernmentProposalTool.output.shape.result.options[1];
+    expect(Object.hasOwn(proposalOutline.shape, 'modified')).toBe(false);
+  });
+
+  it('treats blank, whitespace, and null optional search inputs as unset while preserving spelled values and rejecting invalid ones', async () => {
+    const statuteRoot = '/akn/fi/act/statute-consolidated';
+    http.route(
+      {
+        match: `${base + statuteRoot}/list?limit=5&langAndVersion=fin%40latest&sortBy=number`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=swe%40latest&sortBy=number&startYear=2020&endYear=2024&isInForce=true`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + courtRoot}/list?limit=5&langAndVersion=fin%40&sortBy=number`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + proposalRoot}/list?limit=5&langAndVersion=fin%40&sortBy=number`,
+        respond: Response.json([]),
+      },
+    );
+
+    for (const blank of ['', '   ', null]) {
+      const statuteRun = await runToolContract(searchStatutesTool, {
+        language: blank,
+        order: blank,
+        start_year: blank,
+        end_year: blank,
+        issued_on: blank,
+        published_since: blank,
+        limit: blank,
+        collection: blank,
+        category: blank,
+        statute_type: blank,
+        in_force: blank,
+        title: blank,
+        keyword: blank,
+      } as Record<string, unknown>);
+      expectTextParity(statuteRun);
+      expect(statuteRun.isError).toBeFalsy();
+      expect(statuteRun.structuredContent).toMatchObject({ items: [], limit: 5 });
+
+      const decisionRun = await runToolContract(searchDecisionsTool, {
+        court: 'KKO',
+        language: blank,
+        order: blank,
+        type: blank,
+        start_year: blank,
+        end_year: blank,
+        issued_on: blank,
+        published_since: blank,
+        limit: blank,
+        keyword: blank,
+        diary_number: blank,
+      } as never);
+      expect(decisionRun.isError).toBeFalsy();
+
+      const proposalRun = await runToolContract(searchGovernmentProposalsTool, {
+        language: blank,
+        order: blank,
+        start_year: blank,
+        end_year: blank,
+        issued_on: blank,
+        published_since: blank,
+        limit: blank,
+        title: blank,
+      } as Record<string, unknown>);
+      expect(proposalRun.isError).toBeFalsy();
+    }
+
+    // Spelled numbers and booleans still parse.
+    const spelled = await runToolContract(searchStatutesTool, {
+      language: 'swe',
+      start_year: '2020',
+      end_year: '2024',
+      limit: '50',
+      in_force: 'true',
+    } as Record<string, unknown>);
+    expect(spelled.isError).toBeFalsy();
+    expect(spelled.structuredContent).toMatchObject({ items: [], limit: 10 });
+
+    // Invalid nonblank inputs still reject with InvalidParams and zero HTTP calls.
+    const callsBefore = http.calls.length;
+    for (const bad of [
+      { limit: '01' },
+      { limit: '0' },
+      { start_year: 'abc' },
+      { in_force: 'yes' },
+      { order: 'newest' },
+      { collection: 'unknown' },
+      { category: 'bad_cat' },
+      { language: 'eng' },
+    ]) {
+      const rejected = await runToolContract(searchStatutesTool, bad as Record<string, unknown>);
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+      });
+    }
+    const badDecisionType = await runToolContract(searchDecisionsTool, {
+      court: 'KKO',
+      type: 'bogus',
+    });
+    expect(badDecisionType).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+    });
+    expect(http.calls).toHaveLength(callsBefore);
+  });
+
+  it('documents recently_changed order, issued_on, and Finnish proposal vp suffix in filaw_list_reference', async () => {
+    const run = await runToolContract(listReferenceTool, {});
+    expectTextParity(run);
+    const data = listReferenceTool.output.parse(run.structuredContent);
+    expect(data.search.order).toContain('recently_changed');
+    expect(data.search.order).toContain('issued_on');
+    expect(data.search.order).toContain('modified');
+    expect(data.numbering).toContainEqual(
+      expect.objectContaining({
+        kind: 'government proposal',
+        example: 'HE 157/2000 vp',
+      }),
+    );
+    expect(data.numbering).toContainEqual(
+      expect.objectContaining({
+        kind: 'Swedish government proposal',
+        example: 'RP 158/2025 rd',
+      }),
+    );
+  });
+
+  it('rejects unsupported sortBy values in collectionUrl while allowing number and modified', () => {
+    expect(
+      collectionUrl('statute-consolidated', { sortBy: 'modified', dateIssued: '2001-01-26' }, true)
+        .search,
+    ).toBe('?sortBy=modified&dateIssued=2001-01-26');
+    expect(
+      collectionUrl(
+        'government-proposal',
+        { sortBy: 'modified', lastSeenModified: '2026-12-23T11:05:58+02:00' },
+        false,
+      ).search,
+    ).toBe('?sortBy=modified&lastSeenModified=2026-12-23T11%3A05%3A58%2B02%3A00');
+    expect(() => collectionUrl('statute-consolidated', { sortBy: 'title' }, true)).toThrow(
+      'number and modified',
+    );
+  });
+
+  it('maps all 20 Finnish and Swedish Finlex page URLs, special numbers, work URIs, and rejects translations', () => {
+    const cases: readonly [string, string][] = [
+      [
+        '/akn/fi/act/statute-consolidated/2001/55/fin@20260412',
+        'https://www.finlex.fi/fi/lainsaadanto/2001/55',
+      ],
+      [
+        '/akn/fi/act/statute-consolidated/2001/55/swe@latest',
+        'https://www.finlex.fi/sv/lagstiftning/2001/55',
+      ],
+      [
+        '/akn/fi/act/statute/2026/412/fin@',
+        'https://www.finlex.fi/fi/lainsaadanto/saadoskokoelma/2026/412',
+      ],
+      [
+        '/akn/fi/act/statute/2026/412/swe@',
+        'https://www.finlex.fi/sv/lagstiftning/forfattningssamling/2026/412',
+      ],
+      [
+        '/akn/fi/doc/government-proposal/2025/199/fin@',
+        'https://www.finlex.fi/fi/hallituksen-esitykset/2025/199',
+      ],
+      [
+        '/akn/fi/doc/government-proposal/2025/199/swe@',
+        'https://www.finlex.fi/sv/regeringspropositioner/2025/199',
+      ],
+      [
+        '/akn/fi/judgment/supreme-court-precedent/2024/12/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/2024/12',
+      ],
+      [
+        '/akn/fi/doc/supreme-court-precedent/2024/12/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/hogsta-domstolen/prejudikat/2024/12',
+      ],
+      [
+        '/akn/fi/judgment/supreme-court-other-decision/2023/1061/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/muut-paatokset/2023/1061',
+      ],
+      [
+        '/akn/fi/doc/supreme-court-other-decision/2023/1061/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/hogsta-domstolen/andra-avgoranden/2023/1061',
+      ],
+      [
+        '/akn/fi/judgment/supreme-administrative-court-precedent/2023/62/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/korkein-hallinto-oikeus/ennakkopaatokset/2023/62',
+      ],
+      [
+        '/akn/fi/doc/supreme-administrative-court-precedent/2023/62/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/hogsta-forvaltningsdomstolen/prejudikat/2023/62',
+      ],
+      [
+        '/akn/fi/judgment/supreme-administrative-court-other-decision/2023/120/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/korkein-hallinto-oikeus/muut-paatokset/2023/120',
+      ],
+      [
+        '/akn/fi/doc/supreme-administrative-court-other-decision/2023/120/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/hogsta-forvaltningsdomstolen/andra-beslut/2023/120',
+      ],
+      [
+        '/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/korkein-hallinto-oikeus/lyhyet-ratkaisuselosteet/2021/H1157',
+      ],
+      [
+        '/akn/fi/doc/supreme-administrative-court-decision-summary/2021/H1157/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/hogsta-forvaltningsdomstolen/korta-referat/2021/H1157',
+      ],
+      [
+        '/akn/fi/judgment/labour-court-decision/2024/5/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/tyotuomioistuin/2024/5',
+      ],
+      [
+        '/akn/fi/doc/labour-court-decision/2024/5/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/arbetsdomstolen/2024/5',
+      ],
+      [
+        '/akn/fi/judgment/market-court-decision/2021/H244/fin@',
+        'https://www.finlex.fi/fi/oikeuskaytanto/markkinaoikeus/2021/H244',
+      ],
+      [
+        '/akn/fi/doc/market-court-decision/2021/H244/swe@',
+        'https://www.finlex.fi/sv/rattspraxis/marknadsdomstolen/2021/H244',
+      ],
+    ];
+    for (const [uri, expected] of cases) {
+      expect(finlexPageUrl(uri)).toBe(expected);
+      expect(finlexPageUrl(base + uri)).toBe(expected);
+    }
+
+    // Legacy and suffixed identifiers preserve exact year/number segments.
+    expect(finlexPageUrl('/akn/fi/act/statute-consolidated/1889/39-001/fin@')).toBe(
+      'https://www.finlex.fi/fi/lainsaadanto/1889/39-001',
+    );
+    expect(finlexPageUrl('/akn/fi/judgment/supreme-court-precedent/1981/II-81/fin@')).toBe(
+      'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/1981/II-81',
+    );
+    expect(
+      finlexPageUrl('/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/swe@'),
+    ).toBe(
+      'https://www.finlex.fi/sv/rattspraxis/hogsta-forvaltningsdomstolen/prejudikat/1985/A-II-80',
+    );
+    expect(finlexPageUrl('/akn/fi/judgment/supreme-court-precedent/1975/I-1/fin@')).toBe(
+      'https://www.finlex.fi/fi/oikeuskaytanto/korkein-oikeus/ennakkopaatokset/1975/I-1',
+    );
+
+    // Expression URI language wins over a fallback language argument.
+    expect(finlexPageUrl('/akn/fi/judgment/supreme-court-precedent/2024/12/swe@', 'fin')).toBe(
+      'https://www.finlex.fi/sv/rattspraxis/hogsta-domstolen/prejudikat/2024/12',
+    );
+
+    // Work-level Statute Book URIs require an explicit language.
+    expect(finlexPageUrl('/akn/fi/act/statute/2026/412')).toBeUndefined();
+    expect(finlexPageUrl('/akn/fi/act/statute/2026/412', 'fin')).toBe(
+      'https://www.finlex.fi/fi/lainsaadanto/saadoskokoelma/2026/412',
+    );
+    expect(finlexPageUrl('/akn/fi/act/statute/2026/412', 'swe')).toBe(
+      'https://www.finlex.fi/sv/lagstiftning/forfattningssamling/2026/412',
+    );
+    expect(finlexPageUrl('/akn/fi/act/statute/1889/39-001', 'fin')).toBe(
+      'https://www.finlex.fi/fi/lainsaadanto/saadoskokoelma/1889/39-001',
+    );
+
+    // Translations, untrusted hosts, and malformed URIs return undefined.
+    expect(
+      finlexPageUrl('/akn/fi/act/statute-foreign-language-translation/2001/55/eng@'),
+    ).toBeUndefined();
+    expect(
+      finlexPageUrl('/akn/fi/act/statute-foreign-language-translation/2001/55/fin@'),
+    ).toBeUndefined();
+    expect(finlexPageUrl('https://evil.example/akn/fi/act/statute/2001/55/fin@')).toBeUndefined();
+    expect(finlexPageUrl('/akn/fi/act/statute/2026/412\n', 'fin')).toBeUndefined();
+    expect(finlexPageUrl('/akn/fi/doc/unknown/2026/1/fin@')).toBeUndefined();
+  });
+
+  it('coerces spelled arrays/numbers/booleans in input helpers and emits native JSON Schema without anyOf bloat', () => {
+    const arr = blankStringArray(
+      z
+        .array(z.enum(['decision', 'motivation']))
+        .min(1)
+        .optional(),
+    );
+    expect(arr.parse('')).toBeUndefined();
+    expect(arr.parse('   ')).toBeUndefined();
+    expect(arr.parse('decision')).toEqual(['decision']);
+    expect(arr.parse('["decision","motivation"]')).toEqual(['decision', 'motivation']);
+    expect(arr.safeParse([]).success).toBe(false);
+    expect(arr.safeParse('decision,motivation').success).toBe(false);
+    expect(arr.safeParse('decision\nmotivation').success).toBe(false);
+    expect(arr.safeParse('{"a":1}').success).toBe(false);
+    expect(arr.safeParse('[invalid').success).toBe(false);
+
+    const num = blankNumber(z.number().int().positive().optional());
+    expect(num.parse('')).toBeUndefined();
+    expect(num.parse('   ')).toBeUndefined();
+    expect(num.parse('50')).toBe(50);
+    expect(num.safeParse('01').success).toBe(false);
+    expect(num.safeParse('0').success).toBe(false);
+    expect(num.safeParse('-0').success).toBe(false);
+    expect(num.safeParse('1e2').success).toBe(false);
+
+    const flag = blankBoolean(z.boolean().optional());
+    expect(flag.parse('')).toBeUndefined();
+    expect(flag.parse('   ')).toBeUndefined();
+    expect(flag.parse('true')).toBe(true);
+    expect(flag.parse('false')).toBe(false);
+    expect(flag.safeParse('TRUE').success).toBe(false);
+
+    const dt = blankPositiveDate;
+    expect(dt.parse('')).toBeUndefined();
+    expect(dt.parse('   ')).toBeUndefined();
+    expect(dt.parse('2024-02-29')).toBe('2024-02-29');
+    expect(dt.safeParse('2026-02-29').success).toBe(false);
+    expect(dt.safeParse('0000-01-01').success).toBe(false);
+
+    const enumField = blankAsUndefined(z.enum(['a', 'b']).default('a'));
+    expect(enumField.parse('')).toBe('a');
+    expect(enumField.parse('   ')).toBe('a');
+    expect(enumField.parse('b')).toBe('b');
+
+    // Verify all owned tools emit clean native JSON Schema with zero anyOf bloat and pass lint:mcp cleanly.
+    const ownedTools = [
+      searchStatutesTool,
+      searchDecisionsTool,
+      searchGovernmentProposalsTool,
+      listReferenceTool,
+    ];
+    for (const def of ownedTools) {
+      const schema = z.toJSONSchema(def.input, { io: 'input', target: 'draft-2020-12' });
+      expect(JSON.stringify(schema)).not.toContain('anyOf');
+    }
+    const lint = validateDefinitions({ tools: ownedTools });
+    expect(lint.errors).toEqual([]);
+    expect(lint.warnings).toEqual([]);
   });
 });

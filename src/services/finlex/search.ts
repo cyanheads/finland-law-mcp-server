@@ -7,6 +7,11 @@ import { Buffer } from 'node:buffer';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  blankAsUndefined,
+  blankNumber,
+  blankPositiveDate,
+} from '../../mcp-server/tools/definitions/input-helpers.js';
 import { getDocument, listDocuments, pageDocuments } from './client.js';
 import { isOversizedResponse } from './request.js';
 import { documentPath, expressionKey } from './routes.js';
@@ -17,14 +22,14 @@ import { attr, expressionUri, first } from './xml.js';
 const defaultLimit = 5;
 const maximumLimit = 10;
 const cursorKey = randomBytes(32);
-const cursorSchema = z.tuple([z.string(), z.boolean()]);
+const cursorSchema = z.union([
+  z.tuple([z.string(), z.boolean()]),
+  z.tuple([z.string(), z.boolean(), z.string().min(1)]),
+]);
 
-/** Form clients can send a blank for an unset optional filter. */
-export const blankFilter = z
-  .string()
-  .regex(/^\s*$/u)
-  .transform(() => undefined)
-  .describe('Blank leaves the filter unset.');
+/** Supported search result ordering modes. */
+export const searchOrders = ['number', 'recently_changed'] as const;
+export type SearchOrder = (typeof searchOrders)[number];
 
 /** Normalize optional free-text filters before binding them to the search cursor. */
 export const searchText = z
@@ -33,26 +38,25 @@ export const searchText = z
   .transform((value) => value || undefined)
   .optional();
 
-const searchYear = z.number().int().min(1000).max(9999).optional();
+const searchYear = blankNumber(z.number().int().min(1000).max(9999).optional());
 
 /** Search filters shared by statute, court decision, and government proposal discovery. */
 export const searchFilters = z.object({
   language: inputLanguage.describe('Source expression language.'),
+  order: blankAsUndefined(z.enum(searchOrders).default('number')).describe(
+    'Result ordering: number (oldest first by year and number) or recently_changed (newest Finlex record change first; reflects when Finlex last modified the record, not when the document was decided or issued).',
+  ),
   start_year: searchYear.describe('First document year, inclusive.'),
   end_year: searchYear.describe('Last document year, inclusive.'),
-  published_since: z
-    .union([
-      blankFilter,
-      z.iso.datetime({ offset: true }).describe('ISO 8601 date and time with a timezone.'),
-    ])
-    .optional()
-    .describe('Publication or change cutoff as an ISO 8601 timestamp with a timezone.'),
-  limit: z
-    .number()
-    .int()
-    .positive()
-    .default(defaultLimit)
-    .describe('Maximum rows to return. Values above 10 are clamped to 10.'),
+  issued_on: blankPositiveDate.describe(
+    'Exact document issue date (YYYY-MM-DD), matching Finlex dateIssued.',
+  ),
+  published_since: blankAsUndefined(z.iso.datetime({ offset: true }).optional()).describe(
+    'Publication or change cutoff as an ISO 8601 timestamp with a timezone.',
+  ),
+  limit: blankNumber(z.number().int().positive().default(defaultLimit)).describe(
+    'Maximum rows to return. Values above 10 are clamped to 10.',
+  ),
   cursor: z
     .string()
     .max(1024)
@@ -81,6 +85,14 @@ export const changeStatus = z
   .optional()
   .describe('Finlex change status when recorded for a publication change query.');
 
+/** Finlex record modification timestamp returned by `/list`, not decision or issue date. */
+export const recordModified = z
+  .string()
+  .optional()
+  .describe(
+    'ISO 8601 timestamp when Finlex last modified this record (not when the document was decided or issued).',
+  );
+
 type SearchInput = z.infer<typeof searchFilters>;
 type Options = {
   type: string;
@@ -97,12 +109,25 @@ function signature(query: string, payload: string): Buffer {
   return createHmac('sha256', cursorKey).update(query).update('.').update(payload).digest();
 }
 
-function makeCursor(query: string, lastSeen: string, capitalized: boolean): string {
-  const payload = Buffer.from(JSON.stringify([lastSeen, capitalized])).toString('base64url');
+function makeCursor(
+  query: string,
+  lastSeen: string,
+  capitalized: boolean,
+  lastSeenModified?: string,
+): string {
+  const tuple =
+    lastSeenModified === undefined
+      ? [lastSeen, capitalized]
+      : [lastSeen, capitalized, lastSeenModified];
+  const payload = Buffer.from(JSON.stringify(tuple)).toString('base64url');
   return `${payload}.${signature(query, payload).toString('base64url')}`;
 }
 
-function parseCursor(query: string, cursor: string): { lastSeen: string; capitalized: boolean } {
+function parseCursor(
+  query: string,
+  cursor: string,
+  order: SearchOrder,
+): { lastSeen: string; capitalized: boolean; lastSeenModified?: string } {
   const invalid = () =>
     validationError('Use a continuation cursor from the preceding page of this search.', {
       reason: 'cursor_mismatch',
@@ -125,8 +150,18 @@ function parseCursor(query: string, cursor: string): { lastSeen: string; capital
   }
   const state = cursorSchema.safeParse(value);
   if (!state.success) throw invalid();
-  const [lastSeen, capitalized] = state.data;
-  return { lastSeen, capitalized };
+  const [lastSeen, capitalized, lastSeenModified] = state.data;
+  if (
+    (order === 'recently_changed' && lastSeenModified === undefined) ||
+    (order === 'number' && lastSeenModified !== undefined)
+  ) {
+    throw invalid();
+  }
+  return {
+    lastSeen,
+    capitalized,
+    ...(lastSeenModified !== undefined && { lastSeenModified }),
+  };
 }
 
 function identity(uri: string): string {
@@ -159,8 +194,10 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   const query = JSON.stringify([
     type,
     langAndVersion,
+    input.order,
     input.start_year,
     input.end_year,
+    input.issued_on,
     input.published_since,
     limit,
     title,
@@ -169,7 +206,8 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     inForce,
     ...newFilters,
   ]);
-  const state = input.cursor === undefined ? undefined : parseCursor(query, input.cursor);
+  const state =
+    input.cursor === undefined ? undefined : parseCursor(query, input.cursor, input.order);
   const firstLetter = normalizedKeyword?.[Symbol.iterator]().next().value;
   const capitalized =
     normalizedKeyword && firstLetter && /^\p{Ll}$/u.test(firstLetter)
@@ -179,9 +217,10 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   const filters = {
     limit,
     langAndVersion,
-    sortBy: 'number',
+    sortBy: input.order === 'recently_changed' ? 'modified' : 'number',
     startYear: input.start_year,
     endYear: input.end_year,
+    dateIssued: input.issued_on,
     publishedSince: input.published_since,
     titleContains: title,
     typeStatute: statuteType,
@@ -189,6 +228,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     diaryNumber,
     isInForce: inForce,
     lastSeen: state?.lastSeen,
+    lastSeenModified: state?.lastSeenModified,
   };
   let listed = await listDocuments(type, { ...filters, keyword }, signal);
   if (!state && options.capitalizeKeyword && listed.length === 0 && capitalized) {
@@ -206,10 +246,20 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   if (!last || (state && identity(last.akn_uri) === identity(state.lastSeen))) {
     throw sourceShapeError('Finlex search pagination did not advance.');
   }
-  const next_cursor =
-    listed.length >= limit
-      ? makeCursor(query, last.akn_uri, keyword !== normalizedKeyword)
-      : undefined;
+  let next_cursor: string | undefined;
+  if (listed.length >= limit) {
+    if (input.order === 'recently_changed' && !last.modified) {
+      throw sourceShapeError(
+        'Finlex omitted the modified timestamp required for recently_changed pagination.',
+      );
+    }
+    next_cursor = makeCursor(
+      query,
+      last.akn_uri,
+      keyword !== normalizedKeyword,
+      input.order === 'recently_changed' ? last.modified : undefined,
+    );
+  }
   const unique = new Map<string, (typeof listed)[number]>();
   for (const row of listed) {
     const key = identity(row.akn_uri);
@@ -247,6 +297,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
       return {
         node,
         fromPage: pageNode !== undefined,
+        ...(row.modified && { modified: row.modified }),
         ...(status?.success && status.data !== undefined && { change_status: status.data }),
       };
     }),

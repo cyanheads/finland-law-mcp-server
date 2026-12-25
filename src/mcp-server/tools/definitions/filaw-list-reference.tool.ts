@@ -143,8 +143,8 @@ export const listReferenceTool = tool('filaw_list_reference', {
         },
         {
           kind: 'government proposal',
-          example: 'HE 157/2000',
-          rule: 'HE followed by number/year.',
+          example: 'HE 157/2000 vp',
+          rule: 'HE followed by number/year and optional vp.',
         },
         {
           kind: 'Swedish government proposal',
@@ -207,7 +207,8 @@ export const listReferenceTool = tool('filaw_list_reference', {
       search: {
         keywords:
           'Finlex keywords are exact labels. Find a label on a related document. Statute and decision searches also try initial capitalization if the lowercase query is empty.',
-        order: 'Pages run oldest first by year and number.',
+        order:
+          'Default order is number (oldest first by year and number). Set order to recently_changed for newest Finlex record changes first; modified records when Finlex last changed the entry, not when the document was decided or issued. Filter by exact issue date with issued_on (YYYY-MM-DD).',
         cursor:
           'Pass next_cursor back with the same search inputs. A short page ends the list. Finlex supplies no total.',
       },

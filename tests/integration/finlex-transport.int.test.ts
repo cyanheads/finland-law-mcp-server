@@ -9,8 +9,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/filaw-lookup-citation.tool.js';
 import { searchGovernmentProposalsTool } from '@/mcp-server/tools/definitions/filaw-search-government-proposals.tool.js';
 import { getDocument, listDocuments, pageDocuments } from '@/services/finlex/client.js';
-import { expressionUri, first, markdown, parseDocuments } from '@/services/finlex/xml.js';
+import {
+  children,
+  expressionUri,
+  first,
+  isNoteAuthorial,
+  isProvenAlternativeGroup,
+  markdown,
+  parseDocuments,
+  plain,
+  prefixSubsectionMarker,
+} from '@/services/finlex/xml.js';
 import { expectTextParity } from './document-fixtures.js';
+import { expectLinearScan } from './scan-timing.js';
 
 const base = 'https://opendata.finlex.fi/finlex/avoindata/v1';
 const proposals = '/akn/fi/doc/government-proposal';
@@ -437,5 +448,408 @@ describe('Akoma Ntoso parsing', () => {
       proposal(uri, 'xml', '<p>Katso <ref href="file:///law.txt">asiakirja</ref>.</p>'),
     );
     expect(markdown(first(doc, 'mainBody'), uri)).toBe('Katso asiakirja.');
+  });
+
+  it('leaves plain() text extraction and statute noteAuthorial hcontainers intact', () => {
+    const uri = '/akn/fi/act/statute-consolidated/2014/1015/fin@';
+    const [doc] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        '<section><num>1 §</num><subsection><content><p>10<sup>24</sup> ja CO<sub>2</sub>.</p></content></subsection><hcontainer name="noteAuthorial"><content><p>Aiempi sanamuoto kuuluu:</p></content></hcontainer></section>',
+      ),
+    );
+    const body = first(doc, 'mainBody');
+    expect(plain(first(body, 'p'))).toBe('1024 ja CO2.');
+    expect(markdown(first(body, 'hcontainer'), uri)).toBe('Aiempi sanamuoto kuuluu:');
+  });
+
+  it('renders non-empty sup and sub as inline HTML in prose, emphasis, and compareWording (#66)', () => {
+    const uri = '/akn/fi/act/statute-consolidated/2014/1015/fin@';
+    const raw = `<section>
+      <subsection><content><p>
+        Dalton on 1/12 sen atomin massasta, jonka ytimenä on
+        <sup>12</sup>
+        C nuklidi. Lämpötila <i>T<sub>0</sub></i> ja <i>T</i>
+        <sub>0</sub> = 273,15 K. Arvo 10<sup>5 </sup> ja tyhjä <sup>   </sup><sub/>.
+      </p></content></subsection>
+      <subsection><content><p>Ehto a &lt; b ja <sup>x &lt; y</sup> sekä <ref href="/akn/fi/act/statute/2001/55/fin@">10<sup>-6</sup></ref>.</p></content></subsection>
+    </section>`;
+    const [doc] = parseDocuments(proposal(uri, 'xml', raw));
+    const body = first(doc, 'mainBody');
+    expect(markdown(body, uri)).toBe(
+      [
+        '(1) Dalton on 1/12 sen atomin massasta, jonka ytimenä on <sup>12</sup> C nuklidi. Lämpötila *T<sub>0</sub>* ja *T* <sub>0</sub> = 273,15 K. Arvo 10<sup>5</sup> ja tyhjä .',
+        `(2) Ehto a \\< b ja <sup>x \\< y</sup> sekä [10<sup>-6</sup>](<${base}/akn/fi/act/statute/2001/55/fin@>).`,
+      ].join('\n\n'),
+    );
+    expect(markdown(body, uri, true)).toBe(
+      [
+        '(1) Dalton on 1/12 sen atomin massasta, jonka ytimenä on <sup>12</sup> C nuklidi. Lämpötila *T<sub>0</sub>* ja *T* <sub>0</sub> = 273,15 K. Arvo 10<sup>5</sup> ja tyhjä .',
+        '(2) Ehto a \\< b ja <sup>x \\< y</sup> sekä 10<sup>-6</sup>.',
+      ].join('\n\n'),
+    );
+    const [left] = parseDocuments(proposal(uri, 'xml', '<p>10<sup>2</sup>3</p>'));
+    const [right] = parseDocuments(proposal(uri, 'xml', '<p>102<sup>3</sup></p>'));
+    expect(markdown(first(left, 'mainBody'), uri, true)).not.toBe(
+      markdown(first(right, 'mainBody'), uri, true),
+    );
+  });
+
+  it('renders tables with captions, empty cells, spans, ragged headers, and subsection markers (#67)', () => {
+    const uri = '/akn/fi/act/statute-consolidated/2014/1015/fin@';
+    // 1015/2014 2:4 caption + 3:7 leading/middle empty cells & <ref> + 3:9 sup in cell
+    const statuteTables = `<section>
+      <subsection><content><table>
+        <caption>Taulukko 1.</caption>
+        <tr><td><p>Suure</p></td><td><p>Yksikkö</p></td><td><p>Tunnus</p></td><td><p>Selitys</p></td></tr>
+        <tr><td><p>aika</p></td><td><p>minuutti</p></td><td><p>min</p></td><td><p>1 min = 60 s</p></td></tr>
+        <tr><td><p/></td><td><p>tunti</p></td><td><p>h</p></td><td><p>1 h = 60 min</p></td></tr>
+        <tr><td><p>tasokulma</p></td><td><p>kierros</p></td><td><p/></td><td><p>1 ″ = <ref href="/akn/fi/act/statute/1960/1">(1/60)</ref>′</p></td></tr>
+        <tr><td><p>etuliite</p></td><td><p>jotta</p></td><td><p>Y</p></td><td><p>10<sup>24</sup> ja 10<sup>-19 </sup></p></td></tr>
+      </table></content></subsection>
+      <subsection><content><table>
+        <tr><td><p>Suure</p></td><td><p>Yksikkö</p></td></tr>
+        <tr><td><p/></td><td><p>tunti</p></td></tr>
+      </table></content></subsection>
+    </section>`;
+    const [doc1] = parseDocuments(proposal(uri, 'xml', statuteTables));
+    const body1 = first(doc1, 'mainBody');
+    expect(markdown(body1, uri)).toBe(
+      [
+        '(1) Taulukko 1.',
+        [
+          '| Suure | Yksikkö | Tunnus | Selitys |',
+          '| --- | --- | --- | --- |',
+          '| aika | minuutti | min | 1 min = 60 s |',
+          '| | tunti | h | 1 h = 60 min |',
+          `| tasokulma | kierros | | 1 ″ = [(1/60)](<${base}/akn/fi/act/statute/1960/1>)′ |`,
+          '| etuliite | jotta | Y | 10<sup>24</sup> ja 10<sup>-19</sup> |',
+        ].join('\n'),
+        '(2)',
+        ['| Suure | Yksikkö |', '| --- | --- |', '| | tunti |'].join('\n'),
+      ].join('\n\n'),
+    );
+    expect(markdown(body1, uri, true)).toContain('| tasokulma | kierros | | 1 ″ = (1/60)′ |');
+
+    // 378/1940 14 § intro paragraph before table + NBSP inside numbers
+    const [taxDoc] = parseDocuments(
+      proposal(
+        '/akn/fi/act/statute-consolidated/1940/378/fin@',
+        'xml',
+        `<subsection><content>
+          <p>Perintöveroa maksetaan I veroluokassa seuraavan asteikon mukaan:</p>
+          <table>
+            <tr><td><p>Verotettavan osuuden arvo euroina</p></td><td><p>Veron vakioerä</p></td><td><p>Veroprosentti</p></td></tr>
+            <tr><td><p>30\u00A0000–40\u00A0000</p></td><td><p>100</p></td><td><p>7</p></td></tr>
+          </table>
+        </content></subsection>`,
+      ),
+    );
+    expect(
+      markdown(first(taxDoc, 'mainBody'), '/akn/fi/act/statute-consolidated/1940/378/fin@'),
+    ).toBe(
+      [
+        '(1) Perintöveroa maksetaan I veroluokassa seuraavan asteikon mukaan:',
+        [
+          '| Verotettavan osuuden arvo euroina | Veron vakioerä | Veroprosentti |',
+          '| --- | --- | --- |',
+          '| 30\u00A0000–40\u00A0000 | 100 | 7 |',
+        ].join('\n'),
+      ].join('\n\n'),
+    );
+
+    // 1281/2003 colspan="2" and HE 107/2024 ragged 2-cell header over 3-cell rows
+    const [colspanDoc] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        `<table>
+          <tr><td><p>Auton CO2-päästöt</p></td><td colspan="2"><p>Veron määrä</p></td></tr>
+          <tr><td><p>g/km</p></td><td><p>senttiä/päivä</p></td><td><p>euroa/365 päivää</p></td></tr>
+        </table>
+        <table>
+          <tr><td><p>Auton CO2-päästöt</p></td><td><p>Veron määrä</p></td></tr>
+          <tr><td><p>g/km</p></td><td><p>senttiä/päivä</p></td><td><p>euroa/365 päivää</p></td></tr>
+        </table>`,
+      ),
+    );
+    const expectedThreeCol = [
+      '| Auton CO2-päästöt | Veron määrä | |',
+      '| --- | --- | --- |',
+      '| g/km | senttiä/päivä | euroa/365 päivää |',
+    ].join('\n');
+    expect(markdown(first(colspanDoc, 'mainBody'), uri)).toBe(
+      `${expectedThreeCol}\n\n${expectedThreeCol}`,
+    );
+
+    // rowspan (clamped to row group without inventing rows), thead/tbody/tfoot, multi-<p>/<br>/literal pipe, nested table
+    const [complexTable] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        `<table>
+          <thead><tr><th><p>Ryhmä</p></th><th><p>Selite</p></th><th><p>Arvo</p></th></tr></thead>
+          <tbody>
+            <tr><td rowspan="5"><p><b>A</b></p></td><td><p>Rivi 1</p><p>Rivi 2<br/>a | b</p></td><td><p>1</p></td></tr>
+            <tr><td><p><i>Toinen</i></p></td><td><table><tr><td><p>Sisä 1</p></td><td><p>Sisä 2</p></td></tr></table></td></tr>
+          </tbody>
+          <tfoot><tr><td colspan="2"><p>Yhteensä</p></td><td><p>2</p></td></tr></tfoot>
+        </table>`,
+      ),
+    );
+    expect(markdown(first(complexTable, 'mainBody'), uri)).toBe(
+      [
+        '| Ryhmä | Selite | Arvo |',
+        '| --- | --- | --- |',
+        '| **A** | Rivi 1<br>Rivi 2<br>a \\| b | 1 |',
+        '| | *Toinen* | Sisä 1 Sisä 2 |',
+        '| Yhteensä | | 2 |',
+      ].join('\n'),
+    );
+
+    // Direct <tr> rowspan + colspan combined, clamped past last row, and column-shift detection in compareWording
+    const [spanDoc] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        `<table>
+          <tr><td colspan="2" rowspan="4"><p>Otsikko</p></td><td><p>Huom</p></td></tr>
+          <tr><td><p>Rivi</p></td></tr>
+        </table>`,
+      ),
+    );
+    expect(markdown(first(spanDoc, 'mainBody'), uri)).toBe(
+      ['| Otsikko | | Huom |', '| --- | --- | --- |', '| | | Rivi |'].join('\n'),
+    );
+    const [colA] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        '<table><tr><td><p>A</p></td><td><p>B</p></td></tr><tr><td><p/></td><td><p>X</p></td></tr></table>',
+      ),
+    );
+    const [colB] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        '<table><tr><td><p>A</p></td><td><p>B</p></td></tr><tr><td><p>X</p></td><td><p/></td></tr></table>',
+      ),
+    );
+    expect(markdown(first(colA, 'mainBody'), uri, true)).not.toBe(
+      markdown(first(colB, 'mainBody'), uri, true),
+    );
+  });
+
+  it('keeps citing sentences intact and flushes authorialNote footnotes in order (#68)', () => {
+    const uri = `${proposals}/2025/199/fin@`;
+    // HE 199/2025 heading-4 + note with <a>
+    const [he199] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        `<p>
+          Sosiaali- ja terveysministeriön työryhmä on esittänyt 18.3.2025 julkaistussa muistiossaan
+          <authorialNote marker="1" placement="bottom">
+            <p> Työelämän tasa-arvo ja perhevapaat -työryhmän muistio. Julkaistu osoitteessa:http://urn.fi/URN:ISBN:978-952-00-4400-8.</p>
+          </authorialNote>
+           toimia raskaus- ja perhevapaasyrjinnän vähentämiseksi.
+        </p>
+        <p>
+          Palkanmaksuvelvoite jatkuu.
+          <authorialNote marker="45" placement="bottom">
+            <p>
+              Lomautusmenettelystä:
+              <a href="https://www.nav.no/arbeidsgiver/permittere">Permittere - nav.no</a>
+            </p>
+          </authorialNote>
+        </p>`,
+      ),
+    );
+    expect(markdown(first(he199, 'mainBody'), uri)).toBe(
+      [
+        'Sosiaali- ja terveysministeriön työryhmä on esittänyt 18.3.2025 julkaistussa muistiossaan<sup>1</sup> toimia raskaus- ja perhevapaasyrjinnän vähentämiseksi.',
+        '<sup>1</sup> Työelämän tasa-arvo ja perhevapaat -työryhmän muistio. Julkaistu osoitteessa:http://urn.fi/URN:ISBN:978-952-00-4400-8.',
+        'Palkanmaksuvelvoite jatkuu.<sup>45</sup>',
+        '<sup>45</sup> Lomautusmenettelystä: [Permittere - nav.no](<https://www.nav.no/arbeidsgiver/permittere>)',
+      ].join('\n\n'),
+    );
+
+    // HE 158/2025 multi-footnote paragraph with <ref> and pre-punctuation markers
+    const uri158 = `${proposals}/2025/158/fin@`;
+    const [he158] = parseDocuments(
+      proposal(
+        uri158,
+        'xml',
+        `<p>
+          Työsopimuslaki rakentuu työntekijän suojelun periaatteelle
+          <authorialNote marker="1" placement="bottom">
+            <p>
+              <ref href="/akn/fi/doc/government-proposal/2000/157">HE 157/2000 vp</ref>, s. 47–48.
+            </p>
+          </authorialNote>. Periaatetta on pidetty keskeisenä
+          <authorialNote marker="2" placement="bottom">
+            <p>
+              <ref href="/akn/fi/doc/government-proposal/2000/157">HE 157/2000 vp</ref>, s. 6.
+            </p>
+          </authorialNote>.
+        </p>`,
+      ),
+    );
+    expect(markdown(first(he158, 'mainBody'), uri158)).toBe(
+      [
+        'Työsopimuslaki rakentuu työntekijän suojelun periaatteelle<sup>1</sup>. Periaatetta on pidetty keskeisenä<sup>2</sup>.',
+        `<sup>1</sup> [HE 157/2000 vp](<${base}/akn/fi/doc/government-proposal/2000/157>), s. 47–48.`,
+        `<sup>2</sup> [HE 157/2000 vp](<${base}/akn/fi/doc/government-proposal/2000/157>), s. 6.`,
+      ].join('\n\n'),
+    );
+    expect(markdown(first(he158, 'mainBody'), uri158, true)).toBe(
+      [
+        'Työsopimuslaki rakentuu työntekijän suojelun periaatteelle<sup>1</sup>. Periaatetta on pidetty keskeisenä<sup>2</sup>.',
+        '<sup>1</sup> HE 157/2000 vp, s. 47–48.',
+        '<sup>2</sup> HE 157/2000 vp, s. 6.',
+      ].join('\n\n'),
+    );
+
+    // Edge cases: multi-<p> note with sup/sub/emphasis, escaped marker, missing marker, standalone note, table-cell + caption notes
+    const [edgeDoc] = parseDocuments(
+      proposal(
+        uri,
+        'xml',
+        `<p>
+          Tekstiä
+          <authorialNote marker="*">
+            <p>Ensimmäinen <i>kappale</i> 10<sup>2</sup>.</p>
+            <p>Toinen kappale CO<sub>2</sub>.</p>
+          </authorialNote>
+           ja merkitön
+          <authorialNote>
+            <p>Merkitön huomautus.</p>
+          </authorialNote>.
+        </p>
+        <p>
+          Sana
+          <authorialNote marker="  "><p>Tyhjä merkki.</p></authorialNote>
+           seuraava.
+        </p>
+        <authorialNote marker="9"><p>Itsenäinen alaviite.</p></authorialNote>
+        <table>
+          <caption>Taulukko <authorialNote marker="2"><p>Otsikon alaviite.</p></authorialNote></caption>
+          <tr><td><p>Sarake</p></td><td><p>Arvo</p></td></tr>
+          <tr><td><p>Rivi
+            <authorialNote marker="3"><p>Taulukon alaviite.</p></authorialNote>
+          </p></td><td><p>42</p></td></tr>
+        </table>`,
+      ),
+    );
+    expect(markdown(first(edgeDoc, 'mainBody'), uri)).toBe(
+      [
+        'Tekstiä<sup>\\*</sup> ja merkitön.',
+        '<sup>\\*</sup> Ensimmäinen *kappale* 10<sup>2</sup>.',
+        'Toinen kappale CO<sub>2</sub>.',
+        'Merkitön huomautus.',
+        'Sana seuraava.',
+        'Tyhjä merkki.',
+        '<sup>9</sup> Itsenäinen alaviite.',
+        'Taulukko<sup>2</sup>',
+        ['| Sarake | Arvo |', '| --- | --- |', '| Rivi<sup>3</sup> | 42 |'].join('\n'),
+        '<sup>2</sup> Otsikon alaviite.',
+        '<sup>3</sup> Taulukon alaviite.',
+      ].join('\n\n'),
+    );
+    // Direct standalone root call on <authorialNote>
+    const standalone = first(first(edgeDoc, 'mainBody'), 'authorialNote');
+    expect(markdown(standalone, uri)).toBe(
+      '<sup>\\*</sup> Ensimmäinen *kappale* 10<sup>2</sup>.\n\nToinen kappale CO<sub>2</sub>.',
+    );
+  });
+
+  it('exports table-aware subsection prefixing, noteAuthorial predicate, and intervening-note callback', () => {
+    expect(prefixSubsectionMarker('(4) ', '| Suure | Yksikkö |\n| --- | --- |')).toBe(
+      '(4)\n\n| Suure | Yksikkö |\n| --- | --- |',
+    );
+    expect(prefixSubsectionMarker('(4)', '| | tunti |')).toBe('(4)\n\n| | tunti |');
+    expect(prefixSubsectionMarker('(4) ', 'Taulukko 1.\n\n| Suure | Yksikkö |')).toBe(
+      '(4) Taulukko 1.\n\n| Suure | Yksikkö |',
+    );
+    expect(prefixSubsectionMarker('(4)', 'Tavallinen teksti.')).toBe('(4) Tavallinen teksti.');
+    expect(prefixSubsectionMarker('', '| Suure | Yksikkö |')).toBe('| Suure | Yksikkö |');
+    expect(prefixSubsectionMarker('(4) ', '')).toBe('(4)');
+
+    const uri = '/akn/fi/act/statute-consolidated/1992/1535/fin@';
+    const [doc] = parseDocuments(
+      `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+        <act name="main">
+          <meta><identification source="#organization_fi.finlex">
+            <FRBRExpression><FRBRuri value="${uri}"/></FRBRExpression>
+          </identification></meta>
+          <body>
+            <section eId="sec_9av20240500" finlex:originalVersion="@20240500"><num>9 a §</num><content><p>Uusi.</p></content></section>
+            <hcontainer eId="note_3" name="noteAuthorial"><content><p>9 a § on väliaikaisesti voimassa.</p></content></hcontainer>
+            <section eId="sec_9av20230100" finlex:originalVersion="@20230100"><num>9 a §</num><content><p>Vanha.</p></content></section>
+            <hcontainer name="omission"/>
+            <authorialNote marker="1"><p>Alaviite.</p></authorialNote>
+          </body>
+        </act>
+      </akomaNtoso>`,
+    );
+    const body = first(doc, 'body');
+    const bodyChildren = children(body);
+    const [secNew, noteEl, secOld, omissionEl, footnoteEl] = bodyChildren;
+    expect(noteEl && isNoteAuthorial(noteEl)).toBe(true);
+    expect(omissionEl && isNoteAuthorial(omissionEl)).toBe(false);
+    expect(footnoteEl && isNoteAuthorial(footnoteEl)).toBe(false);
+
+    expect(secNew && secOld ? isProvenAlternativeGroup([secNew, secOld], () => false) : false).toBe(
+      false,
+    );
+    expect(
+      secNew && secOld
+        ? isProvenAlternativeGroup([secNew, secOld], (_current, _next, between) =>
+            between.some((el) => plain(el).includes('väliaikaisesti voimassa')),
+          )
+        : false,
+    ).toBe(true);
+  });
+
+  it('scales linearly when rendering large text, tables, and footnotes', { timeout: 0 }, () => {
+    const uri = `${proposals}/2025/199/fin@`;
+    const parsed = new Map<string, ReturnType<typeof first>>();
+    const makeNode = (build: (size: number) => string) => (size: number) => {
+      const body = build(size);
+      if (!parsed.has(body)) {
+        const [doc] = parseDocuments(proposal(uri, 'xml', body));
+        parsed.set(body, first(doc, 'mainBody'));
+      }
+      return body;
+    };
+    const renderParsed = (body: string) => markdown(parsed.get(body), uri);
+
+    expectLinearScan(
+      makeNode((size) => `<p>${'§1 x'.repeat(Math.ceil(size / 4))}\ny</p>`),
+      renderParsed,
+    );
+    expectLinearScan(
+      makeNode((size) => `<p>${'  \r\n'.repeat(Math.ceil(size / 4))}x</p>`),
+      renderParsed,
+    );
+    expectLinearScan(
+      makeNode((size) => `<p>${'a '.repeat(Math.ceil(size / 2))}<sup>1</sup></p>`),
+      renderParsed,
+    );
+    expectLinearScan(
+      makeNode((size) => {
+        const count = Math.max(1, Math.floor(size / 60));
+        return `<p>${'sana <authorialNote marker="1"><p>note</p></authorialNote> '.repeat(count)}</p>`;
+      }),
+      renderParsed,
+    );
+    expectLinearScan(
+      makeNode((size) => {
+        const rows = Math.max(1, Math.floor(size / 45));
+        return `<table>${'<tr><td><p>a</p></td><td><p>b</p></td></tr>'.repeat(rows)}</table>`;
+      }),
+      renderParsed,
+    );
   });
 });

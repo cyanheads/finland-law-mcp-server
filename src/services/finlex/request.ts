@@ -149,7 +149,7 @@ export function request<T>(
   accept: 'application/json' | 'application/xml',
   signal: AbortSignal,
   parse: (body: string, sizeBytes: number) => T,
-  options: { limitBytes: number; onMissing?: () => T; attemptTimeoutMs?: number },
+  options: { limitBytes: number; onMissing?: () => T; attemptTimeoutMs?: number; retries?: number },
 ): Promise<T> {
   return withRetry(
     (attempt) =>
@@ -210,7 +210,7 @@ export function request<T>(
       deadlineMs: requestDeadlineMs,
       baseDelayMs: 1_000,
       maxDelayMs: maxCooldownMs,
-      maxRetries: 2,
+      maxRetries: options.retries ?? 2,
     },
   );
 }
