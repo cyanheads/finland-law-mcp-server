@@ -14,20 +14,26 @@ import {
   parseProposalCitation,
   parseStatuteCitation,
 } from '../../../services/finlex/citation-grammar.js';
-import { getDocument } from '../../../services/finlex/client.js';
+import { getDocument, listDocuments } from '../../../services/finlex/client.js';
 import {
   credit,
   decisionSummary,
   documentTitle,
   publishedDecisionNumber,
 } from '../../../services/finlex/document-metadata.js';
-import { resolveStatute } from '../../../services/finlex/identity.js';
-import { expressionKey } from '../../../services/finlex/routes.js';
+import { resolveStatute, type StatuteResolution } from '../../../services/finlex/identity.js';
+import {
+  collectionUrl,
+  documentPath,
+  expressionKey,
+  finlexPageUrl,
+} from '../../../services/finlex/routes.js';
 import {
   decisionSlug,
   inputLanguage,
   type Language,
   proposalSlug,
+  type StatuteCollection,
 } from '../../../services/finlex/vocabulary.js';
 import { expressionUri } from '../../../services/finlex/xml.js';
 import { readBatch } from './read-batch.js';
@@ -45,6 +51,10 @@ const result = z
         number: z.string().describe('The canonical document number.'),
         title: z.string().optional().describe('Source document title when recorded.'),
         uri: z.string().describe('The exact Finlex Akoma Ntoso expression URI.'),
+        page_url: z
+          .string()
+          .optional()
+          .describe('Human-readable Finlex web page URL for this document.'),
         ecli: z.string().optional().describe('European Case Law Identifier recorded by Finlex.'),
         provision_input: citationProvisionInput
           .optional()
@@ -82,8 +92,11 @@ const statuteGuidance = 'Use filaw_search_statutes with Finnish or Swedish title
 async function lookup(
   citation: string,
   language: Language,
-  signal: AbortSignal,
   fetchDocument: (path: string) => Promise<Element | undefined>,
+  resolveStatuteOnce: (
+    statute: string,
+    collection: StatuteCollection,
+  ) => Promise<StatuteResolution>,
 ): Promise<z.infer<typeof result>> {
   const text = citation.trim();
   const miss = (stage: 'parse' | 'lookup', guidance: string) =>
@@ -98,7 +111,7 @@ async function lookup(
     const doc = await fetchDocument(path);
     if (!doc)
       return miss('lookup', `${decisionGuidance} You can also try language ${otherLanguage}.`);
-    const { ecli, uri, number, date } = decisionSummary(doc);
+    const { ecli, uri, number, date, page_url } = decisionSummary(doc);
     if (id.ecli && ecli && ecli.toUpperCase() !== id.ecli) return miss('lookup', decisionGuidance);
     const notice = decisionCitationNotice(id, { docNumber: publishedDecisionNumber(doc), date });
     const title = documentTitle(doc);
@@ -108,6 +121,7 @@ async function lookup(
       type: 'decision',
       number: id.type === 'precedent' ? `${id.court}:${id.year}:${id.number}` : number,
       uri,
+      ...(page_url && { page_url }),
       ...(title && { title }),
       ...(ecli && { ecli }),
       ...(notice && { notice }),
@@ -121,30 +135,43 @@ async function lookup(
     const doc = await fetchDocument(path);
     if (!doc)
       return miss('lookup', `${proposalGuidance} You can also try language ${otherLanguage}.`);
+    const uri = expressionUri(doc);
+    const page_url = finlexPageUrl(uri, language);
     const title = documentTitle(doc);
     return {
       citation,
       status: 'found',
       type: 'government_proposal',
       number: `HE ${id.number}/${id.year}`,
-      uri: expressionUri(doc),
+      uri,
+      ...(page_url && { page_url }),
       ...(title && { title }),
     };
   }
 
   const id = parseStatuteCitation(text);
   if (!id) return miss('parse', statuteGuidance);
-  const resolved = await resolveStatute(id.statute, id.collection, language, signal);
-  if (resolved.status === 'not_found') return miss('lookup', resolved.guidance);
+  const resolved = await resolveStatuteOnce(id.statute, id.collection);
+  if (resolved.status === 'not_found') {
+    const guidance =
+      resolved.available_in === 'as_enacted' && resolved.number
+        ? `Finlex has ${resolved.number} in the Statute Book (as_enacted), not in consolidated acts. Retry with SK ${resolved.number}.`
+        : resolved.available_in === 'consolidated' && resolved.number
+          ? `Finlex has ${resolved.number} in consolidated acts, not in the Statute Book (as_enacted). Retry with ${resolved.number} without SK.`
+          : resolved.guidance;
+    return miss('lookup', guidance);
+  }
   if (resolved.status === 'ambiguous') return { citation, ...resolved };
 
   const title = documentTitle(resolved.doc);
+  const page_url = finlexPageUrl(resolved.uri, language);
   return {
     citation,
     status: 'found',
     type: 'statute',
     number: resolved.number,
     uri: resolved.uri,
+    ...(page_url && { page_url }),
     ...(title && { title }),
     ...(id.provisions && {
       provision_input: {
@@ -161,14 +188,14 @@ async function lookup(
 export const lookupCitationTool = tool('filaw_lookup_citation', {
   title: 'Resolve Finlex Citations',
   description:
-    'Resolve statutes, government proposals, and KKO, KHO, TT or MAO decisions by citation. Use a statute number, exact title, or supported abbreviation, with optional provision addresses. SK selects the Statute Book text. HE and RP identify proposals. Court numbers include Swedish HD and HFD. Numeric Finnish ECLIs are also accepted.',
+    'Resolve statutes, government proposals, and KKO, KHO, TT or MAO decisions by citation. Use a statute number, exact title, or supported abbreviation, with optional provision addresses. SK selects the Statute Book text. HE (with optional vp) and RP (with optional rd) identify proposals. Court numbers include Swedish HD and HFD. Numeric Finnish ECLIs are also accepted.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     citations: z
       .array(z.string())
       .min(1)
       .describe(
-        'Written citations such as 55/2001, SK 55/2001, TSL 7:3, HE 157/2000, or ECLI:FI:KKO:2024:12. Processes the first 25 and returns the rest in deferred.',
+        'Written citations such as 55/2001, SK 55/2001, TSL 7:3, HE 158/2025 vp, or ECLI:FI:KKO:2024:12. Processes the first 25 and returns the rest in deferred.',
       ),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe) source expression.'),
   }),
@@ -215,11 +242,37 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
     const { selected, continuation } = readBatch(input.citations, 25);
     const pendingDocuments = new Map<string, Promise<Element | undefined>>();
     const fetchDocument = (path: string) => {
-      const key = expressionKey(path);
+      const key = expressionKey(documentPath(path) ?? path);
       const active = pendingDocuments.get(key);
       if (active) return active;
       const promise = getDocument(path, ctx.signal);
       pendingDocuments.set(key, promise);
+      return promise;
+    };
+    const pendingLists = new Map<string, ReturnType<typeof listDocuments>>();
+    const fetchList: typeof listDocuments = (type, params, signal, options) => {
+      const key = collectionUrl(type, params, true).href;
+      const active = pendingLists.get(key);
+      if (active) return active;
+      const promise = listDocuments(type, params, signal, options);
+      pendingLists.set(key, promise);
+      return promise;
+    };
+    const pendingStatutes = new Map<string, Promise<StatuteResolution>>();
+    const resolveStatuteOnce = (statute: string, collection: StatuteCollection) => {
+      const key = `${collection}\0${statute.trim().toLowerCase()}`;
+      const active = pendingStatutes.get(key);
+      if (active) return active;
+      const promise = resolveStatute(
+        statute,
+        collection,
+        input.language,
+        ctx.signal,
+        undefined,
+        fetchDocument,
+        fetchList,
+      );
+      pendingStatutes.set(key, promise);
       return promise;
     };
     const unique = new Map<string, Promise<z.infer<typeof result>>>();
@@ -227,7 +280,7 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
       selected.map((citation) => {
         const active = unique.get(citation);
         if (active) return active;
-        const pending = lookup(citation, input.language, ctx.signal, fetchDocument);
+        const pending = lookup(citation, input.language, fetchDocument, resolveStatuteOnce);
         unique.set(citation, pending);
         return pending;
       }),

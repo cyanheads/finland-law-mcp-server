@@ -20,6 +20,7 @@ import {
   proposalSlug,
 } from '../../../services/finlex/vocabulary.js';
 import { children, desc, first, markdown, plain } from '../../../services/finlex/xml.js';
+import { blankAsUndefined, blankNumber } from './input-helpers.js';
 
 const headingSchema = z
   .object({
@@ -74,25 +75,23 @@ export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
       .string()
       .trim()
       .min(1)
-      .describe('Proposal number such as HE 157/2000, RP 157/2000 rd, or 157/2000.'),
+      .describe(
+        'Proposal number such as HE 157/2000, HE 158/2025 vp, RP 157/2000 rd, or 157/2000.',
+      ),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe).'),
-    part: z
-      .string()
-      .trim()
-      .optional()
-      .describe('Selector from the outline or exact unique heading. Omit for the outline.'),
-    max_level: z
-      .number()
-      .int()
-      .positive()
-      .optional()
-      .describe('Include headings at or above this outline depth. Omit when reading a part.'),
-    parent: z
-      .string()
-      .trim()
-      .regex(/^heading-[1-9][0-9]*$/u)
-      .optional()
-      .describe('Heading selector whose descendants to list. Omit when reading a part.'),
+    part: blankAsUndefined(z.string().trim().optional()).describe(
+      'Selector from the outline or exact unique heading. Omit for the outline.',
+    ),
+    max_level: blankNumber(z.number().int().positive().optional()).describe(
+      'Include headings at or above this outline depth. Omit when reading a part.',
+    ),
+    parent: blankAsUndefined(
+      z
+        .string()
+        .trim()
+        .regex(/^heading-[1-9][0-9]*$/u)
+        .optional(),
+    ).describe('Heading selector whose descendants to list. Omit when reading a part.'),
   }),
   output: z.object({
     source: z.string().describe('Finlex attribution and transformation notice.'),
@@ -186,7 +185,7 @@ export const getGovernmentProposalTool = tool('filaw_get_government_proposal', {
       reason: 'invalid_proposal',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The proposal number does not contain a number and four-digit year.',
-      recovery: 'Supply a number and year, such as HE 157/2000 or RP 157/2000 rd.',
+      recovery: 'Supply a number and year, such as HE 157/2000, HE 158/2025 vp, or RP 157/2000 rd.',
     },
     {
       reason: 'outline_filters_with_part',

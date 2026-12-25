@@ -44,37 +44,56 @@ import {
   plain,
   sourceLink,
 } from '../../../services/finlex/xml.js';
+import { blankAsUndefined, blankStringArray } from './input-helpers.js';
 import { readBatch } from './read-batch.js';
 import { citationProvisionInput } from './statute-schemas.js';
 
 const parts = ['introduction', 'background', 'arguments', 'motivation', 'decision'] as const;
+const decisionSelectorString = z
+  .string()
+  .trim()
+  .min(1)
+  .describe(
+    'Published decision citation such as KKO:2024:12 or HD:2024:12, numeric Finnish ECLI, or exact Finlex decision URI returned by search.',
+  );
+const decisionSelectorFields = {
+  court: z.enum(decisionCourts).describe('Court abbreviation.'),
+  year: z.number().int().min(1000).max(9999).describe('Decision year.'),
+  number: z
+    .string()
+    .regex(new RegExp(`^${decisionNumber}$`, 'u'))
+    .describe(
+      'Decision identifier including its published series or letter prefix, such as A-II-80 or H244.',
+    ),
+};
+const decisionTypeDescription = 'Defaults to precedent for KKO and KHO or decision for TT and MAO.';
+const decisionObjectDescription = 'Court, collection, year and number for a specific decision.';
+const decisionUnionDescription =
+  'ECLI, court citation, Finlex decision URI, or structured decision identifier.';
+
 const selection = z
   .union([
-    z
-      .string()
-      .trim()
-      .min(1)
-      .describe(
-        'Published decision citation such as KKO:2024:12 or HD:2024:12, numeric Finnish ECLI, or exact Finlex decision URI returned by search.',
-      ),
+    decisionSelectorString,
     z
       .object({
-        court: z.enum(decisionCourts).describe('Court abbreviation.'),
-        type: z
-          .enum(decisionTypes)
-          .optional()
-          .describe('Defaults to precedent for KKO and KHO or decision for TT and MAO.'),
-        year: z.number().int().min(1000).max(9999).describe('Decision year.'),
-        number: z
-          .string()
-          .regex(new RegExp(`^${decisionNumber}$`, 'u'))
-          .describe(
-            'Decision identifier including its published series or letter prefix, such as A-II-80 or H244.',
-          ),
+        ...decisionSelectorFields,
+        type: z.enum(decisionTypes).optional().describe(decisionTypeDescription),
       })
-      .describe('Court, collection, year and number for a specific decision.'),
+      .describe(decisionObjectDescription),
   ])
-  .describe('ECLI, court citation, Finlex decision URI, or structured decision identifier.');
+  .describe(decisionUnionDescription);
+
+const selectionInput = z
+  .union([
+    decisionSelectorString,
+    z
+      .object({
+        ...decisionSelectorFields,
+        type: blankAsUndefined(z.enum(decisionTypes).optional()).describe(decisionTypeDescription),
+      })
+      .describe(decisionObjectDescription),
+  ])
+  .describe(decisionUnionDescription);
 
 const citationSchema = z
   .object({
@@ -172,17 +191,15 @@ export const getDecisionTool = tool('filaw_get_decision', {
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     decisions: z
-      .array(selection)
+      .array(selectionInput)
       .min(1)
       .describe(
         'Processes the first ten decision selectors in request order and returns the rest in deferred.',
       ),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe).'),
-    sections: z
-      .array(z.enum(parts))
-      .min(1)
-      .optional()
-      .describe('Selected published sections. Omit to include every body block.'),
+    sections: blankStringArray(z.array(z.enum(parts)).min(1).optional()).describe(
+      'Selected published sections. Omit to include every body block.',
+    ),
   }),
   output: z.object({
     source: z.string().describe('Finlex attribution.'),

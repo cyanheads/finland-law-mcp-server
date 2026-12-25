@@ -6,6 +6,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { provisionIdentifier } from '@/services/finlex/citation-grammar.js';
 import { inputLanguage, languages } from '@/services/finlex/vocabulary.js';
+import { blankAsUndefined, blankNumber, blankPositiveDate } from './input-helpers.js';
 
 export const language = z.enum(languages).describe('Finlex expression language.');
 export const collection = z
@@ -16,44 +17,34 @@ export const statute = z
   .trim()
   .min(1)
   .describe('Statute number/year, exact Finlex title, or curated abbreviation.');
-export const day = z.union([
-  z.string().regex(/^\s*$/u).describe('Blank leaves the selector unset.'),
-  z.iso
-    .date()
-    .refine((value) => !value.startsWith('0000-'))
-    .describe('Positive calendar date as YYYY-MM-DD.'),
-]);
-export const version = z.union([
-  z.string().regex(/^\s*$/u).describe('Blank leaves the selector unset.'),
+export const day = blankPositiveDate;
+export const version = blankAsUndefined(
   z
     .string()
     .regex(/^(?!0000)\d{8}$/)
-    .describe('Eight-digit adopted expression label YYYYNNNN.'),
-]);
+    .optional(),
+);
 
 export const selection = {
   statute,
-  collection: z
-    .union([
-      z
-        .literal('')
-        .transform(() => 'consolidated' as const)
-        .describe('Blank defaults to consolidated.'),
-      collection,
-    ])
-    .default('consolidated')
-    .describe('Use as_enacted for authoritative Statute Book text.'),
+  collection: blankAsUndefined(collection.default('consolidated')).describe(
+    'Use as_enacted for authoritative Statute Book text.',
+  ),
   language: inputLanguage,
-  asof: day
-    .optional()
-    .describe('Consolidated effective date. Defaults to today in Europe/Helsinki without version.'),
-  version: version.optional().describe('Read an exact consolidated adopted expression. Omit asof.'),
+  asof: day.describe(
+    'Consolidated effective date. Defaults to today in Europe/Helsinki without version.',
+  ),
+  version: version.describe('Read an exact consolidated adopted expression. Omit asof.'),
 };
 
 export const statuteCandidate = z
   .object({
     number: z.string().describe('Canonical statute number/year.'),
     uri: z.string().describe('Finlex expression URI.'),
+    page_url: z
+      .string()
+      .optional()
+      .describe('Human-readable Finlex web page URL for this statute.'),
     title: z.string().optional().describe('Finlex title.'),
     is_in_force: z.boolean().optional().describe('Current Finlex in-force flag.'),
     effective_from: z.iso.date().optional().describe('Recorded first effective day.'),
@@ -79,6 +70,12 @@ export const identityFields = {
   asof: z.iso.date().optional().describe('Date used to resolve effective wording.'),
   version: z.string().optional().describe('Requested exact expression label.'),
   expression_uri: z.string().optional().describe('Selected Finlex expression URI.'),
+  page_url: z
+    .string()
+    .optional()
+    .describe(
+      'Human-readable finlex.fi web page URL for this statute. For consolidated statutes, the finlex.fi web page shows the latest consolidation and can differ from dated (asof) or exact-version wording.',
+    ),
   expression_version: z.string().optional().describe('Adoption label on the selected expression.'),
   latest_version: z
     .string()
@@ -122,6 +119,28 @@ export const address = z
   .strict()
   .describe('Normalized provision address.');
 
+export const addressInput = z
+  .object({
+    chapter: blankAsUndefined(
+      z
+        .string()
+        .trim()
+        .regex(new RegExp(`^${provisionIdentifier}$`, 'iu'))
+        .optional(),
+    ).describe('Chapter identifier, including any suffix.'),
+    section: z
+      .string()
+      .trim()
+      .regex(new RegExp(`^${provisionIdentifier}$`, 'iu'))
+      .describe('Section identifier, including any suffix.'),
+    subsection: blankNumber(z.number().int().positive().optional()).describe(
+      'One-based moment number.',
+    ),
+    item: blankNumber(z.number().int().positive().optional()).describe('One-based item number.'),
+  })
+  .strict()
+  .describe('Structured provision address.');
+
 export const citationProvisionInput = z.object({
   statute: z.string().describe('Canonical statute number.'),
   collection,
@@ -133,6 +152,13 @@ export const provisionSelector = z
   .union([
     z.string().trim().min(1).describe('A written provision address.'),
     address.describe('A structured provision address.'),
+  ])
+  .describe('Written or structured provision selector.');
+
+export const provisionSelectorInput = z
+  .union([
+    z.string().trim().min(1).describe('A written provision address.'),
+    addressInput.describe('A structured provision address.'),
   ])
   .describe('Written or structured provision selector.');
 
@@ -185,6 +211,14 @@ export const snapshotVariants = z
   .optional()
   .describe(
     'Side-by-side source variants on an exact read, or adopted replacements on a dated read.',
+  );
+
+export const editorialNotes = z
+  .array(z.string())
+  .min(1)
+  .optional()
+  .describe(
+    'Finlex editorial remarks attached to this section (such as repealed or replacing act notices, corrigenda, or temporary validity dates), rendered in Markdown with source links preserved. These are Finlex editorial notes, not statutory text.',
   );
 
 export const issues = z

@@ -3,7 +3,9 @@
  * @module tests/integration/finlex-document-reads.int.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { validateDefinitions } from '@cyanheads/mcp-ts-core/linter';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
@@ -1186,9 +1188,73 @@ describe('Decision reads', () => {
     ]);
     expect(http.calls).toHaveLength(7);
   });
+  it('keeps headnote citation parsing zero-network for inflected, parenthesized, and bare legacy citations (#73)', async () => {
+    const uri = `${courtRoot}/2024/50/fin@`;
+    http.route({
+      match: base + uri,
+      respond: new Response(
+        expression(
+          uri,
+          '<judgmentBody><introduction><p>39/1889 21:1</p><p>rikoslain (39/1889) 21:1</p><p>työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti</p><p>TSL 7:2 §</p></introduction></judgmentBody>',
+          { work: '<FRBRdate name="dateIssued" date="2024-06-01"/>' },
+        ),
+      ),
+    });
+    const run = await runToolContract(getDecisionTool, { decisions: ['KKO:2024:50'] });
+    expectTextParity(run);
+    const [result] = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(result?.status === 'found' && result.cited_provisions).toEqual([
+      { text: '39/1889 21:1' },
+      { text: 'rikoslain (39/1889) 21:1' },
+      { text: 'työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti' },
+      {
+        text: 'TSL 7:2 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '7', section: '2' }],
+        },
+      },
+    ]);
+    // Only the single decision fetch — zero statute network requests.
+    expect(http.calls).toHaveLength(1);
+  });
 });
 
 describe('Government proposal reads', () => {
+  it('reads HE with optional vp and RP with optional rd, rejecting mixed or malformed suffixes (#72)', async () => {
+    const finUri = `${proposalRoot}/2025/158/fin@`;
+    http.route({
+      match: base + finUri,
+      respond: () =>
+        new Response(
+          expression(
+            finUri,
+            '<mainBody><section eId="s1"><heading>Tausta</heading><p>Perustelut.</p></section></mainBody>',
+          ),
+        ),
+    });
+    for (const proposal of ['HE 158/2025', 'HE 158/2025 vp', 'he 158/2025 VP']) {
+      const run = await runToolContract(getGovernmentProposalTool, { proposal, language: 'fin' });
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        result: { status: 'outline', number: 'HE 158/2025', uri: finUri },
+      });
+    }
+    const callsBeforeInvalid = http.calls.length;
+    for (const bad of ['HE 158/2025 rd', 'RP 158/2025 vp', '158/2025 vp', 'HE 158/2025 vp.']) {
+      const invalid = await runToolContract(getGovernmentProposalTool, { proposal: bad });
+      expect(invalid, bad).toMatchObject({
+        isError: true,
+        structuredContent: { error: { data: { reason: 'invalid_proposal' } } },
+      });
+    }
+    expect(http.calls).toHaveLength(callsBeforeInvalid);
+  });
+
   it('reads an RP selector with or without the parliamentary suffix', async () => {
     const uri = `${proposalRoot}/2025/158/swe@`;
     http.route({
@@ -1382,12 +1448,280 @@ describe('Government proposal reads', () => {
     const invalid = await runToolContract(getGovernmentProposalTool, {
       proposal: 'HE ilman numeroa',
     });
-    const hint = 'Supply a number and year, such as HE 157/2000 or RP 157/2000 rd.';
+    const hint =
+      'Supply a number and year, such as HE 157/2000, HE 158/2025 vp, or RP 157/2000 rd.';
     expect(invalid).toMatchObject({
       isError: true,
       structuredContent: { error: { data: { reason: 'invalid_proposal', recovery: { hint } } } },
     });
     expect(JSON.stringify(invalid.content)).toContain(hint);
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('accepts blank/whitespace optional inputs and spelled values on decision and proposal reads (#74)', async () => {
+    const decisionUri = `${courtRoot}/2024/774/fin@`;
+    const proposalUri = `${proposalRoot}/2025/774/fin@`;
+    http.route(
+      {
+        match: base + decisionUri,
+        respond: () =>
+          new Response(
+            expression(
+              decisionUri,
+              '<judgmentBody><introduction><p>Intro.</p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+            ),
+          ),
+      },
+      {
+        match: base + proposalUri,
+        respond: () =>
+          new Response(
+            expression(
+              proposalUri,
+              '<mainBody><section><heading>Top</heading><subsection><heading>Child</heading><p>Body.</p></subsection></section></mainBody>',
+            ),
+          ),
+      },
+    );
+
+    // Decision: blank/whitespace/null type, sections, and language default cleanly.
+    for (const [type, sections, language] of [
+      ['', '', ''],
+      ['   ', '   ', '   '],
+      [null, null, null],
+    ] as const) {
+      const run = await runToolContract(getDecisionTool, {
+        decisions: [{ court: 'KKO', type, year: 2024, number: '774' }],
+        sections,
+        language,
+      });
+      expect(run.isError).toBeFalsy();
+      expectTextParity(run);
+      expect(run.structuredContent).toMatchObject({
+        decisions: [
+          {
+            status: 'found',
+            collection: 'precedent',
+            uri: decisionUri,
+            sections: [{ name: 'introduction' }, { name: 'decision' }],
+          },
+        ],
+      });
+    }
+
+    // Decision: lone string (including padded), JSON-encoded array, and spelled year still parse.
+    for (const sections of ['decision', '  decision  ']) {
+      const loneSection = await runToolContract(getDecisionTool, {
+        decisions: [{ court: 'KKO', type: '', year: '2024' as unknown as number, number: '774' }],
+        sections,
+      });
+      expect(loneSection.isError).toBeFalsy();
+      expect(loneSection.structuredContent).toMatchObject({
+        decisions: [{ status: 'found', sections: [{ name: 'decision' }] }],
+      });
+    }
+
+    const jsonSections = await runToolContract(getDecisionTool, {
+      decisions: ['KKO:2024:774'],
+      sections: '["introduction","decision"]',
+    });
+    expect(jsonSections.isError).toBeFalsy();
+    expect(jsonSections.structuredContent).toMatchObject({
+      decisions: [{ status: 'found', sections: [{ name: 'introduction' }, { name: 'decision' }] }],
+    });
+
+    // Decision: invalid nonblank optional values and blank required fields still reject.
+    for (const bad of [
+      { decisions: ['KKO:2024:774'], sections: [] },
+      { decisions: ['KKO:2024:774'], sections: 'x,y' },
+      { decisions: ['KKO:2024:774'], sections: 'unknown' },
+      { decisions: ['KKO:2024:774'], sections: '["unknown"]' },
+      { decisions: [{ court: 'KKO', type: 'unknown', year: 2024, number: '774' }] },
+      { decisions: [{ court: '', year: 2024, number: '774' }] },
+      { decisions: [{ court: 'KKO', year: '', number: '774' }] },
+      { decisions: [{ court: 'KKO', year: 2024, number: '' }] },
+      { decisions: [''] },
+      { decisions: ['   '] },
+    ]) {
+      const rejected = await runToolContract(getDecisionTool, bad as never);
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { data: { reason: 'invalid_arguments' } } },
+      });
+    }
+
+    // Proposal: blank/whitespace/null parent, max_level, part, and language act as omitted.
+    for (const [parent, max_level, language] of [
+      ['', '', ''],
+      ['   ', '   ', '   '],
+      [null, null, null],
+    ] as const) {
+      const outline = await runToolContract(getGovernmentProposalTool, {
+        proposal: 'HE 774/2025',
+        parent,
+        max_level,
+        language,
+      });
+      expect(outline.isError).toBeFalsy();
+      expectTextParity(outline);
+      expect(outline.structuredContent).toMatchObject({
+        result: {
+          status: 'outline',
+          headings: [{ selector: 'heading-1' }, { selector: 'heading-2' }],
+        },
+      });
+
+      const partRead = await runToolContract(getGovernmentProposalTool, {
+        proposal: 'HE 774/2025',
+        part: 'heading-2',
+        parent,
+        max_level,
+      });
+      expect(partRead.isError).toBeFalsy();
+      expect(partRead.structuredContent).toMatchObject({
+        result: { status: 'part', selector: 'heading-2' },
+      });
+    }
+
+    // Proposal: spelled max_level and trimmed parent parse cleanly.
+    const filtered = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 774/2025',
+      max_level: '2',
+      parent: ' heading-1 ',
+    });
+    expect(filtered.isError).toBeFalsy();
+    expect(filtered.structuredContent).toMatchObject({
+      result: { status: 'outline', headings: [{ selector: 'heading-2', level: 2 }] },
+    });
+
+    // Proposal: invalid nonblank optional values and blank required proposal still reject.
+    for (const bad of [
+      { proposal: 'HE 774/2025', max_level: '0' },
+      { proposal: 'HE 774/2025', max_level: '01' },
+      { proposal: 'HE 774/2025', max_level: 'abc' },
+      { proposal: 'HE 774/2025', max_level: 0 },
+      { proposal: 'HE 774/2025', parent: 'heading-0' },
+      { proposal: 'HE 774/2025', parent: 'bad' },
+      { proposal: '' },
+      { proposal: '   ' },
+    ]) {
+      const rejected = await runToolContract(getGovernmentProposalTool, bad);
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { data: { reason: 'invalid_arguments' } } },
+      });
+    }
+
+    // Verify clean native JSON Schema and 0 lint warnings on both tools.
+    const proposalSchema = z.toJSONSchema(getGovernmentProposalTool.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    });
+    expect(JSON.stringify(proposalSchema)).not.toContain('anyOf');
+    expect(proposalSchema.properties).toMatchObject({
+      max_level: { type: 'integer' },
+      parent: { type: 'string' },
+    });
+    const decisionSchema = z.toJSONSchema(getDecisionTool.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    });
+    expect(decisionSchema.properties).toMatchObject({
+      sections: { type: 'array' },
+      language: { type: 'string', enum: ['fin', 'swe'] },
+    });
+    const lint = validateDefinitions({ tools: [getDecisionTool, getGovernmentProposalTool] });
+    expect(lint.errors).toEqual([]);
+    expect(lint.warnings).toEqual([]);
+  });
+
+  it('emits page_url on decision reads (with swe@ URI override) and XML/PDF proposal reads (#78)', async () => {
+    const swePrecedent = '/akn/fi/judgment/supreme-court-precedent/2024/778/swe@';
+    const sweKkoOther = '/akn/fi/judgment/supreme-court-other-decision/2023/7781/swe@';
+    const sweKhoOther =
+      '/akn/fi/judgment/supreme-administrative-court-other-decision/2023/7782/swe@';
+    const finXmlProposal = `${proposalRoot}/2025/778/fin@`;
+    const swePdfProposal = `${proposalRoot}/1999/778/swe@`;
+    http.route(
+      {
+        match: `${base}/akn/fi/doc/supreme-court-precedent/2024/778/swe@`,
+        respond: new Response(expression(swePrecedent, '')),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-court-other-decision/2023/7781/swe@`,
+        respond: new Response(expression(sweKkoOther, '')),
+      },
+      {
+        match: `${base}/akn/fi/doc/supreme-administrative-court-other-decision/2023/7782/swe@`,
+        respond: new Response(expression(sweKhoOther, '')),
+      },
+      {
+        match: base + finXmlProposal,
+        respond: new Response(
+          expression(
+            finXmlProposal,
+            '<mainBody><section><heading>H</heading><p>T.</p></section></mainBody>',
+          ),
+        ),
+      },
+      {
+        match: base + swePdfProposal,
+        respond: new Response(
+          expression(swePdfProposal, '<mainBody><componentRef src="main.pdf"/></mainBody>', {
+            format: 'pdf',
+          }),
+        ),
+      },
+    );
+
+    // swe@ URI overrides language: 'fin' so page_url must point to /sv/...
+    const decisionRun = await runToolContract(getDecisionTool, {
+      decisions: [swePrecedent, sweKkoOther, sweKhoOther],
+      language: 'fin',
+    });
+    expectTextParity(decisionRun);
+    expect(getDecisionTool.output.parse(decisionRun.structuredContent).decisions).toMatchObject([
+      {
+        status: 'found',
+        uri: swePrecedent,
+        page_url: 'https://www.finlex.fi/sv/rattspraxis/hogsta-domstolen/prejudikat/2024/778',
+      },
+      {
+        status: 'found',
+        uri: sweKkoOther,
+        page_url:
+          'https://www.finlex.fi/sv/rattspraxis/hogsta-domstolen/andra-avgoranden/2023/7781',
+      },
+      {
+        status: 'found',
+        uri: sweKhoOther,
+        page_url:
+          'https://www.finlex.fi/sv/rattspraxis/hogsta-forvaltningsdomstolen/andra-beslut/2023/7782',
+      },
+    ]);
+
+    const xmlProposal = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 778/2025',
+      language: 'fin',
+    });
+    expectTextParity(xmlProposal);
+    expect(xmlProposal.structuredContent).toMatchObject({
+      result: {
+        status: 'outline',
+        page_url: 'https://www.finlex.fi/fi/hallituksen-esitykset/2025/778',
+      },
+    });
+
+    const pdfProposal = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'RP 778/1999 rd',
+      language: 'swe',
+    });
+    expectTextParity(pdfProposal);
+    expect(pdfProposal.structuredContent).toMatchObject({
+      result: {
+        status: 'pdf_only',
+        page_url: 'https://www.finlex.fi/sv/regeringspropositioner/1999/778',
+      },
+    });
   });
 });

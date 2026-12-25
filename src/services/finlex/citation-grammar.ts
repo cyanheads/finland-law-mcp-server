@@ -28,6 +28,7 @@ const courtPrefix = new RegExp(
   'i',
 );
 const proposalPrefix = /^(?:HE|RP)(?=\s|$)/iu;
+const proposalNumber = /^(?:(HE)\s+|(RP)\s+)?(\d+)\/(?!0000)(\d{4})(?:(\s+vp)|(\s+rd))?$/iu;
 const yearFirst =
   /^(?!0000)(\d{4})(?:\s*[:-]\s*|\s+)(?:(?:([A-Z](?:\s*-\s*I{1,3})?|I{1,3})(?:\s*-\s*|\s+)))?(\d+)$/u;
 const archiveIdentifier =
@@ -49,11 +50,11 @@ const addressSuffix = String.raw`(?:\s+(?<subsection>[1-9]\d*)\s*(?:${markers(pr
 const chapterMarker = String.raw`(?<chapter>${provisionIdentifier})\s+(?:${markers(provisionGrammar.chapter)})(?:\s+|$)`;
 const chapterPrefix = new RegExp(`^${chapterMarker}`, 'iu');
 const writtenAddress = new RegExp(
-  String.raw`^(?:${chapterMarker})?(?<section>${provisionIdentifier})\s*§${addressSuffix}$`,
+  String.raw`^(?:${chapterMarker})?(?<section>${provisionIdentifier})\s*§(?<genitive>:n)?${addressSuffix}$`,
   'iu',
 );
 const compactAddress = new RegExp(
-  String.raw`^(?<chapter>${provisionIdentifier})\s*:\s*(?<section>${provisionIdentifier})${addressSuffix}$`,
+  String.raw`^(?<chapter>${provisionIdentifier})\s*:\s*(?<section>${provisionIdentifier})(?:\s*§(?<genitive>:n)?)?${addressSuffix}$`,
   'iu',
 );
 const bareAddress = new RegExp(`^(?<section>${provisionIdentifier})$`, 'iu');
@@ -66,21 +67,33 @@ export function parseNumberYear(input: string): { year: string; number: string }
   return { year: match[2], number: match[1] };
 }
 
+/** Parse `Title (N/YYYY)` or `Title (N-S/YYYY)`, rejecting empty or malformed titles. */
+export function parseParenthesizedStatute(
+  input: string,
+): { title: string; year: string; number: string } | undefined {
+  const text = input.trim();
+  if (!text.endsWith(')')) return;
+  const open = text.lastIndexOf('(');
+  if (open <= 0) return;
+  const title = text.slice(0, open).trim();
+  if (!title || title.includes('/') || !/\p{L}/u.test(title)) return;
+  const id = parseNumberYear(text.slice(open + 1, -1));
+  if (!id) return;
+  return { title, ...id };
+}
+
 /** Detect a proposal citation before falling through to statute lookup. */
 export function isProposalCitation(input: string): boolean {
   return proposalPrefix.test(input);
 }
 
-/** Parse bare number/year, HE, or RP with its optional parliamentary suffix. */
+/** Parse bare number/year, HE (optional vp), or RP (optional rd). */
 export function parseProposalCitation(input: string): { year: string; number: string } | undefined {
-  const text = input.trim();
-  const prefix = proposalPrefix.exec(text)?.[0];
-  const identifier = text.slice(prefix?.length ?? 0);
-  const id = parseNumberYear(
-    prefix?.toUpperCase() === 'RP' ? identifier.replace(/\s+rd$/iu, '') : identifier,
-  );
-  if (!id || id.number.includes('-')) return;
-  return id;
+  const match = proposalNumber.exec(input.trim());
+  if (!match?.[3] || !match[4]) return;
+  const [, he, rp, number, year, vp, rd] = match;
+  if ((vp && !he) || (rd && !rp)) return;
+  return { year, number };
 }
 
 /** Detect a decision citation before falling through to statute title search. */
@@ -215,7 +228,8 @@ export function parseAddress(input: string): Address | undefined {
   const groups = (writtenAddress.exec(text) ?? compactAddress.exec(text) ?? bareAddress.exec(text))
     ?.groups;
   if (!groups?.section) return;
-  const { chapter, section, subsection, item } = groups;
+  const { chapter, section, genitive, subsection, item } = groups;
+  if (genitive && !subsection && !item) return;
   if (
     (subsection && !Number.isSafeInteger(Number(subsection))) ||
     (item && !Number.isSafeInteger(Number(item)))
@@ -259,6 +273,10 @@ export function parseProvisionList(input: string): Address[] | undefined {
   return shorthand ? undefined : provisions;
 }
 
+function hasStatuteId(statute: string): boolean {
+  return Boolean(parseNumberYear(statute) ?? parseParenthesizedStatute(statute));
+}
+
 /** Separate a statute selector, collection prefix and optional provision addresses. */
 export function parseStatuteCitation(input: string):
   | {
@@ -271,7 +289,7 @@ export function parseStatuteCitation(input: string):
   const body = input.replace(/^(?:SK|L)\s+/i, '').trim();
   if (!body || chapterPrefix.test(body) || parseAddress(body)) return;
   if (!/[§:]/u.test(body)) {
-    if (!body.includes('/') || parseNumberYear(body)) return { statute: body, collection };
+    if (!body.includes('/') || hasStatuteId(body)) return { statute: body, collection };
     return;
   }
   for (const match of body.matchAll(/\s+(?=[1-9])/g)) {
@@ -279,7 +297,7 @@ export function parseStatuteCitation(input: string):
     const statute = body.slice(0, end).trimEnd();
     if (
       /[§:]|,\s*$|\d\s+(?:ja|och)$/iu.test(statute) ||
-      (statute.includes('/') && !parseNumberYear(statute))
+      (statute.includes('/') && !hasStatuteId(statute))
     )
       break;
     const suffix = body.slice(end).trim();
