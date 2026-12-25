@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-25 · ⚠️ Breaking
+
+Adds statute annexes, chapters-only outlines (making chapters[].sections optional), editorial notes, search ordering and issue-date filtering, and finlex.fi page URLs; improves citation parsing, XML table/footnote rendering, and effective-date reconstruction.
+
 ## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-25 · ⚠️ Breaking
 
 Accepts letter-prefixed structured decision numbers, omits broken title-only translation URLs and uncertain PDF stub has_text flags, resolves proven unversioned-original statute alternative groups with optional variant labels, and adopts mcp-ts-core 0.13.27.
