@@ -24,6 +24,8 @@ import {
   elementVersion,
   expressionUri,
   first,
+  isPriorWordingNote,
+  isProvenAlternativeGroup,
   isProvenSubsectionAlternatives,
   isSubsectionRepeal,
   markdown,
@@ -37,6 +39,9 @@ import {
 export { elementPath, isSubsectionRepeal, repealedSubsectionNumber, repealNoticeTarget };
 
 type ElementVersion = { label: string | undefined; conflict: boolean };
+
+/** Selected variant branch within a version group (`{ label: undefined }` for original wording). */
+export type VersionBranch = { label: string | undefined };
 
 type Snapshot = ReturnType<typeof statuteSnapshot>;
 /** Source facts attached to one resolved or unresolved structural path. */
@@ -63,7 +68,7 @@ type Issue = {
 };
 
 type SnapshotVariant = {
-  label: string;
+  label?: string | undefined;
   effective_from?: string | undefined;
   wording: string;
 };
@@ -138,7 +143,9 @@ export function nodePath(node: Element): string {
 }
 
 /** Recognize distinct version branches while preserving unrelated address collisions. */
-export function versionGroup(nodes: Element[]): { node: Element; label: string }[] | undefined {
+export function versionGroup(
+  nodes: Element[],
+): { node: Element; label: string | undefined }[] | undefined {
   if (nodes.length < 2) return undefined;
   let roots = nodes;
   for (;;) {
@@ -162,15 +169,35 @@ export function versionGroup(nodes: Element[]): { node: Element; label: string }
   const sameTag = children(parent, tag);
   const start = sameTag.indexOf(firstRoot);
   if (start < 0 || !roots.every((root, index) => sameTag[start + index] === root)) return undefined;
-  if (tag === 'subsection' && !isProvenSubsectionAlternatives(roots)) return undefined;
+  const hasUnversioned = roots.some((root) => !elementVersion(root).label);
+  if (tag === 'subsection') {
+    if (!isProvenSubsectionAlternatives(roots)) return undefined;
+  } else if (
+    hasUnversioned &&
+    !isProvenAlternativeGroup(roots, (current) => {
+      if (isRepeal(current)) return true;
+      const content = soleContent(current);
+      return Boolean(content && isPriorWordingNote(plain(content)));
+    })
+  ) {
+    return undefined;
+  }
   const labels = new Set<string>();
-  const group: { node: Element; label: string }[] = [];
+  const group: { node: Element; label: string | undefined }[] = [];
+  let previousLabel: string | undefined;
   for (const [index, node] of nodes.entries()) {
     const root = roots[index];
     if (!root) return undefined;
-    const { label, conflict } = elementVersion(root);
-    if (!label || conflict || labels.has(label)) return undefined;
-    labels.add(label);
+    const { label, conflict } = controllingVersion(root);
+    if (conflict) return undefined;
+    if (label === undefined) {
+      if (index !== nodes.length - 1) return undefined;
+    } else {
+      if (labels.has(label)) return undefined;
+      if (hasUnversioned && previousLabel !== undefined && previousLabel <= label) return undefined;
+      labels.add(label);
+      previousLabel = label;
+    }
     group.push({ node, label });
   }
   return group;
@@ -341,12 +368,16 @@ function enactedTarget(node: Element, path: string): EnactedScope | undefined {
   return printedSection && printedSection === section ? { chapter, section } : { chapter };
 }
 
-function previousNode(snapshot: Snapshot, node: Element, branch?: string): Element | undefined {
+function previousNode(
+  snapshot: Snapshot,
+  node: Element,
+  branch?: VersionBranch,
+): Element | undefined {
   const path = elementPath(node);
   if (path) {
     const matches = snapshot.paths
       .get(path)
-      ?.filter((candidate) => !branch || controllingVersion(candidate).label === branch);
+      ?.filter((candidate) => !branch || controllingVersion(candidate).label === branch.label);
     const candidate = matches?.length === 1 ? matches[0] : undefined;
     return candidate && predecessorMatches(node, candidate) ? candidate : undefined;
   }
@@ -462,7 +493,7 @@ export function statuteHistory(
     node: Element,
     content: Element,
     baseVersion: ElementVersion,
-    branch?: string,
+    branch?: VersionBranch,
   ): Promise<{
     version: ElementVersion;
     adopted: boolean;
@@ -602,7 +633,7 @@ export function statuteHistory(
     asof: string,
     version: ElementVersion,
     parts: Element[],
-    branch?: string,
+    branch?: VersionBranch,
   ): Promise<{ reason: Issue['reason']; evidence: Evidence[] } | undefined> {
     if (
       elementVersion(node).label ||
@@ -632,7 +663,7 @@ export function statuteHistory(
     }
     if (!candidate) {
       // In an explicit version family, the selected source branch supplies its own fragments.
-      const start = branch && cite(snapshot, path, branch).effective_from;
+      const start = branch && cite(snapshot, path, branch.label).effective_from;
       if (start && asof >= start && !beforeFloor) return undefined;
       return { reason: 'missing_predecessor', evidence: [] };
     }
@@ -675,13 +706,13 @@ export function statuteHistory(
       node,
       label,
       evidence: cite(snapshot, path, label),
-      row: amendments.get(label),
+      row: label ? amendments.get(label) : undefined,
     }));
     const first = candidates[0];
     if (!first) throw new Error('A version group requires at least two candidates.');
-    const variants = (matches: typeof candidates) =>
+    const variants = (matches: typeof candidates): SnapshotVariant[] =>
       matches.map(({ label, evidence, node }) => ({
-        label,
+        ...(label !== undefined && { label }),
         effective_from: evidence.effective_from,
         wording: markdown(node, snapshot.uri),
       }));
@@ -711,7 +742,15 @@ export function statuteHistory(
       path,
     );
     if (actLevel) return actLevel;
-    const ordered = candidates.toSorted((a, b) => a.label.localeCompare(b.label));
+    const ordered = candidates.toSorted((a, b) =>
+      a.label === b.label
+        ? 0
+        : a.label === undefined
+          ? -1
+          : b.label === undefined
+            ? 1
+            : a.label.localeCompare(b.label),
+    );
     const known = ordered.every(({ evidence, row }, index) => {
       const previous = ordered[index - 1]?.evidence.effective_from;
       return (
@@ -732,7 +771,9 @@ export function statuteHistory(
       ({ evidence }) => evidence.effective_from && evidence.effective_from > asof,
     );
     const chosen = selected ?? ordered[0] ?? first;
-    const resolved = await resolve(snapshot, chosen.node, path, overlay, true, chosen.label);
+    const resolved = await resolve(snapshot, chosen.node, path, overlay, true, {
+      label: chosen.label,
+    });
     return {
       ...resolved,
       snapshot_variants: pending.length ? variants(pending) : undefined,
@@ -745,7 +786,7 @@ export function statuteHistory(
     path = nodePath(node),
     overlay?: Overlay,
     selectedVariant = false,
-    branch?: string,
+    branch?: VersionBranch,
   ): Promise<Resolution> {
     const replaced = overlay?.wording.get(path);
     if (
@@ -815,7 +856,7 @@ export function statuteHistory(
               asof,
               version,
               parts,
-              branch === version.label ? branch : undefined,
+              branch?.label === version.label ? branch : undefined,
             );
       if (unmarked) return issue(unmarked.reason, unmarked.evidence);
       if (repealNode && !repealVersion.adopted && !elementVersion(node).label && !overlay) {
@@ -826,7 +867,7 @@ export function statuteHistory(
           asof,
           version,
           [],
-          branch === version.label ? branch : undefined,
+          branch?.label === version.label ? branch : undefined,
         );
         if (unmarkedRepeal) return issue(unmarkedRepeal.reason, unmarkedRepeal.evidence);
       }
@@ -990,7 +1031,7 @@ export function statuteHistory(
   }
 
   return {
-    resolve(node: Element, snapshot = latest, branch?: string) {
+    resolve(node: Element, snapshot = latest, branch?: VersionBranch) {
       const path = elementPath(node);
       const matches = path && snapshot.paths.get(path);
       const group = matches && versionGroup(matches);

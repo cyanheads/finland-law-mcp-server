@@ -168,7 +168,12 @@ export const snapshotVariants = z
   .array(
     z
       .object({
-        label: z.string().describe('Adoption label of this source variant.'),
+        label: z
+          .string()
+          .optional()
+          .describe(
+            'Adoption label of this source variant; omitted for original unversioned wording.',
+          ),
         effective_from: z.iso.date().optional().describe('Recorded commencement of this variant.'),
         wording: z
           .string()

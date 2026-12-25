@@ -16,6 +16,7 @@ import {
   logicalSiblings,
   statuteHistory,
   statuteSnapshot,
+  type VersionBranch,
   versionGroup,
 } from './statute-history.js';
 import {
@@ -319,7 +320,7 @@ export async function getProvision(
       }
       let matches = resolveAddress(snapshot.sections, address);
       let source = snapshot;
-      let branch: string | undefined;
+      let branch: VersionBranch | undefined;
       let resolvedParent: ChapterResolution | undefined;
       const unresolvedRepeat = (repeat: UnprovenSubsectionRepeat) => {
         const repeatEvidence = history.evidenceFor(repeat.nodes, source, repeat.path);
@@ -360,18 +361,17 @@ export async function getProvision(
           if (parent.snapshot !== snapshot || group) {
             source = parent.snapshot;
             matches = resolveAddress([parent.node], address, Boolean(group));
-            branch = group && parent.label;
+            branch = group && parent.state !== 'snapshot' ? { label: parent.label } : undefined;
           }
           if (
             group &&
             !matches.length &&
-            parent.label &&
             parent.state !== 'snapshot' &&
             parent.snapshot_variants?.length
           ) {
             // An active branch can omit a descendant that appears in an adopted replacement.
             const pending = parent.snapshot_variants.toSorted((a, b) =>
-              a.label.localeCompare(b.label),
+              (a.label ?? '').localeCompare(b.label ?? ''),
             );
             for (const { label } of pending) {
               const candidate = group.find((variant) => variant.label === label);
@@ -380,11 +380,11 @@ export async function getProvision(
               if (!adopted.length) continue;
               source = snapshot;
               matches = adopted;
-              branch = label;
+              branch = { label };
               break;
             }
           }
-          if (parent.issues.length && (!matches.length || (group && !parent.label))) {
+          if (parent.issues.length && (!matches.length || (group && parent.state === 'snapshot'))) {
             if (!matches.length && address.subsection !== undefined) {
               const repeat = firstUnprovenSubsectionRepeat(parent.node);
               if (repeat && address.subsection >= repeat.number) return unresolvedRepeat(repeat);
@@ -453,7 +453,10 @@ export async function getProvision(
         snapshot_wording:
           source === snapshot &&
           (matches.length === 1 ||
-            (versionMatches && identity.asof && resolved.label && resolved.snapshot === snapshot))
+            (versionMatches &&
+              identity.asof &&
+              resolved.state !== 'snapshot' &&
+              resolved.snapshot === snapshot))
             ? markdown(versionMatches ? resolved.node : match.node, snapshot.uri)
             : undefined,
         snapshot_variants: resolved.snapshot_variants,
@@ -514,7 +517,7 @@ function chapterWording(
   sections: {
     path?: string | undefined;
     wording?: string | undefined;
-    snapshot_variants?: { label: string; wording?: string | undefined }[] | undefined;
+    snapshot_variants?: { label?: string | undefined; wording?: string | undefined }[] | undefined;
   }[],
 ): string | undefined {
   if (!chapter.text || chapter.snapshot_variants?.length || chapter.state === 'repealed')
@@ -664,7 +667,10 @@ export async function getStatute(
     wording: chapter ? result.text : undefined,
     snapshot_variants: chapter
       ? result.snapshot_variants
-      : result.snapshot_variants?.map(({ label, effective_from }) => ({ label, effective_from })),
+      : result.snapshot_variants?.map(({ label, effective_from }) => ({
+          ...(label !== undefined && { label }),
+          effective_from,
+        })),
   });
   const chapterId = chapter && normalizeIdentifier(chapter);
   const chosen = logicalSiblings(

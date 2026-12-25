@@ -222,22 +222,19 @@ function isNoteAuthorial(node: Element): boolean {
 }
 
 /**
- * True when repeated `<subsection>` siblings sharing `subsec_<k>` are proven version alternatives:
- * contiguous among `<subsection>` siblings (`<hcontainer name="noteAuthorial">` allowed between
- * them), strictly descending adoption order (an unversioned original may appear only last), and
- * every adjacent pair linked by a prior-wording `noteAuthorial` or a repeal placeholder for `k`.
+ * True when repeated siblings in `group` are proven version alternatives: contiguous in their
+ * parent (`<hcontainer name="noteAuthorial">` allowed between them), strictly descending adoption
+ * order (an unversioned original may appear only last), and every adjacent pair linked by a
+ * prior-wording `noteAuthorial` or `isLinked(current, next)`.
  */
-export function isProvenSubsectionAlternatives(
+export function isProvenAlternativeGroup(
   group: readonly Element[],
-  expectedNumber?: number,
+  isLinked: (current: Element, next: Element) => boolean,
 ): boolean {
   if (group.length < 2) return false;
   const firstNode = group[0];
   const parent = firstNode?.parentElement;
   if (!firstNode || !parent) return false;
-  const number =
-    expectedNumber ?? Number(subsecIdPattern.exec(attr(firstNode, 'eId') ?? '')?.[1] ?? Number.NaN);
-  if (!Number.isSafeInteger(number) || number < 1) return false;
   const allChildren = children(parent);
   const indices = group.map((node) => allChildren.indexOf(node));
   if (indices.some((idx) => idx < 0)) return false;
@@ -258,11 +255,31 @@ export function isProvenSubsectionAlternatives(
     if (nextVersion.label && currentVersion.label <= nextVersion.label) return false;
 
     const hasPriorNote = between.some((el) => isPriorWordingNote(plain(el)));
-    const hasRepeal =
-      repealedSubsectionNumber(current) === number || repealedSubsectionNumber(next) === number;
-    if (!hasPriorNote && !hasRepeal) return false;
+    if (!hasPriorNote && !isLinked(current, next)) return false;
   }
   return true;
+}
+
+/**
+ * True when repeated `<subsection>` siblings sharing `subsec_<k>` are proven version alternatives:
+ * contiguous among `<subsection>` siblings (`<hcontainer name="noteAuthorial">` allowed between
+ * them), strictly descending adoption order (an unversioned original may appear only last), and
+ * every adjacent pair linked by a prior-wording `noteAuthorial` or a repeal placeholder for `k`.
+ */
+export function isProvenSubsectionAlternatives(
+  group: readonly Element[],
+  expectedNumber?: number,
+): boolean {
+  const firstNode = group[0];
+  if (!firstNode) return false;
+  const number =
+    expectedNumber ?? Number(subsecIdPattern.exec(attr(firstNode, 'eId') ?? '')?.[1] ?? Number.NaN);
+  if (!Number.isSafeInteger(number) || number < 1) return false;
+  return isProvenAlternativeGroup(
+    group,
+    (current, next) =>
+      repealedSubsectionNumber(current) === number || repealedSubsectionNumber(next) === number,
+  );
 }
 
 /** First unproven repeated `subsec_<k>` group inside a section, invalidating `eId` numbering from there onward. */
