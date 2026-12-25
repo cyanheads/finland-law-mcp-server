@@ -40,7 +40,12 @@ const statuteRow = z.object({
     .optional()
     .describe('Latest served consolidated adoption label when recorded.'),
   keywords: z.array(z.string()).describe('Exact Finlex keyword labels.'),
-  has_text: z.boolean().describe('Whether Finlex supplies statute text in this expression.'),
+  has_text: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether Finlex supplies statute text in this expression. Omitted when the search page returned only a PDF manifestation and text availability was not determined.',
+    ),
   change_status: changeStatus,
 });
 
@@ -168,12 +173,15 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       },
       ctx.signal,
     );
-    const items = rows.map(({ node, change_status }) => {
+    const items = rows.map(({ node, fromPage, change_status }) => {
       const uri = expressionUri(node);
       const [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
       if (!year || !number)
         throw sourceShapeError('Finlex returned a statute without a year and number.');
       const force = attr(first(first(node, 'proprietary'), 'isInForce'), 'value');
+      const hasText = statuteHasText(node);
+      const pdfStubFromPage =
+        !hasText && fromPage && attr(first(node, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
       return {
         number: `${number}/${year}`,
         uri,
@@ -182,11 +190,11 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
         is_in_force: force === 'true' ? true : force === 'false' ? false : undefined,
         latest_served_version: input.collection === 'consolidated' ? statuteLabel(uri) : undefined,
         keywords: keywords(node),
-        has_text: statuteHasText(node),
+        ...(pdfStubFromPage ? {} : { has_text: hasText }),
         change_status,
       };
     });
-    if (items.some((item) => !item.has_text)) {
+    if (items.some((item) => item.has_text === false)) {
       notices.push(
         'Finlex returned title-only records. For title searches, a nominative form such as työsopimuslaki may also find other expressions.',
       );

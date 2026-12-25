@@ -425,6 +425,11 @@ describe('Finlex search contracts', () => {
       limit: 1,
     });
     expectTextParity(search);
+    const searchData = searchStatutesTool.output.parse(search.structuredContent);
+    expect(searchData.items).toHaveLength(1);
+    expect(searchData.items[0]?.has_text).toBeUndefined();
+    expect(Object.hasOwn(searchData.items[0] ?? {}, 'has_text')).toBe(false);
+    expect(searchData.notices).toBeUndefined();
     expect(http.calls).toHaveLength(2);
 
     const detail = await runToolContract(filawGetStatute, {
@@ -438,5 +443,223 @@ describe('Finlex search contracts', () => {
       title_fin: 'Testiasetus',
     });
     expect(http.calls.some(({ request }) => request.url === base + uri)).toBe(true);
+  });
+
+  it('characterizes real contentAbsent XML rows and direct getDocument PDF-only rows as has_text: false with title-only notice', async () => {
+    const consolidatedRoot = '/akn/fi/act/statute-consolidated';
+    const titleOnlyUri = `${consolidatedRoot}/2003/24/fin@`;
+    // Grounded in live Finlex capture for consolidated 24/2003 (FRBRformat="xml", <hcontainer name="contentAbsent"/>).
+    const liveTitleOnlyXml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/act/statute-consolidated/2003/24"/><FRBRnumber value="24"/></FRBRWork><FRBRExpression><FRBRuri value="${titleOnlyUri}"/><FRBRversionNumber value="20030024"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><references source="#organization_fi.finlex"><TLCConcept eId="decree" href="/akn/ontology/concept/statute/type-statute.decree" showAs="Asetus"/></references><proprietary source="#organization_fi.finlex"><finlex:typeStatute refersTo="#decree"/><finlex:isInForce value="true"/></proprietary></meta><preface><p><docNumber>24/2003</docNumber><docTitle>Valtioneuvoston asetus vuonna 2003 kertyvien työnantajan sosiaaliturvamaksujen jakautumasta</docTitle></p></preface><body><hcontainer name="contentAbsent"/></body></act></akomaNtoso>`;
+    const consFilters =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&startYear=2003&endYear=2003';
+    http.route(
+      {
+        match: `${base + consolidatedRoot}/list?${consFilters}`,
+        respond: Response.json([{ akn_uri: titleOnlyUri }]),
+      },
+      {
+        match: `${base + consolidatedRoot}?${consFilters}`,
+        respond: page(liveTitleOnlyXml),
+      },
+    );
+
+    const consRun = await runToolContract(searchStatutesTool, {
+      collection: 'consolidated',
+      start_year: 2003,
+      end_year: 2003,
+      limit: 1,
+    });
+    expectTextParity(consRun);
+    const consData = searchStatutesTool.output.parse(consRun.structuredContent);
+    expect(consData.items).toEqual([
+      {
+        number: '24/2003',
+        uri: titleOnlyUri,
+        title:
+          'Valtioneuvoston asetus vuonna 2003 kertyvien työnantajan sosiaaliturvamaksujen jakautumasta',
+        type: 'Asetus',
+        is_in_force: true,
+        keywords: [],
+        has_text: false,
+      },
+    ]);
+    expect(consData.notices).toEqual([expect.stringContaining('title-only records')]);
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('omits has_text without extra fetches or title-only notice for page-sourced PDF stubs, while keeping confirmed false rows', async () => {
+    const root = '/akn/fi/act/statute';
+    const uri1 = `${root}/2025/1/fin@`;
+    const uri2 = `${root}/2025/2/fin@`;
+    const uri3 = `${root}/2025/3/fin@`;
+    const uri4 = `${root}/2025/4/fin@`;
+    const uri5 = `${root}/2025/5/fin@`;
+    // Grounded in live Finlex capture for as_enacted 3/2025 page PDF stub and full XML expression.
+    const livePdfStub3 = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="originalVersion" name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/act/statute/2025/3"/><FRBRnumber value="3"/></FRBRWork><FRBRExpression><FRBRuri value="${uri3}"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="pdf"/></FRBRManifestation></identification><references source="#organization_fi.finlex"><TLCConcept eId="decision" href="/akn/ontology/concept/statute/type-statute.decision" showAs="Päätös"/></references><proprietary source="#organization_fi.finlex"><finlex:typeStatute refersTo="#decision"/></proprietary></meta><preface><p><docNumber>3/2025</docNumber><docTitle>Verohallinnon päätös yksityisten apteekkien liikevaihdon keskiarvosta vuonna 2023</docTitle></p></preface><body><componentRef showAs="main.pdf" src="main.pdf"/></body></act></akomaNtoso>`;
+    const liveXml3 = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="originalVersion" name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/act/statute/2025/3"/><FRBRnumber value="3"/></FRBRWork><FRBRExpression><FRBRuri value="${uri3}"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><references source="#organization_fi.finlex"><TLCConcept eId="decision" href="/akn/ontology/concept/statute/type-statute.decision" showAs="Päätös"/></references><proprietary source="#organization_fi.finlex"><finlex:typeStatute refersTo="#decision"/></proprietary></meta><preface><p><docNumber>3/2025</docNumber><docTitle>Verohallinnon päätös yksityisten apteekkien liikevaihdon keskiarvosta vuonna 2023</docTitle></p></preface><body><section eId="sec_1"><num>1 §</num><subsection eId="sec_1__subsec_1"><content><p>Yksityisten apteekkien liikevaihdon keskiarvo on 4 200 000 euroa.</p></content></subsection></section></body></act></akomaNtoso>`;
+    const limit5Filters = 'limit=5&langAndVersion=fin%40&sortBy=number&startYear=2025&endYear=2025';
+    http.route(
+      {
+        match: `${base + root}/list?${limit5Filters}`,
+        respond: Response.json([uri1, uri2, uri3, uri4, uri5].map((akn_uri) => ({ akn_uri }))),
+      },
+      {
+        // Page carries 5 manifestations: 1 (pdf+xml), 2 (pdf+xml), 3 (trailing pdf stub only).
+        match: `${base + root}?${limit5Filters}`,
+        respond: page(
+          expression(
+            uri1,
+            '<preface><docTitle>Säädös 1</docTitle></preface><body><componentRef src="main.pdf"/></body>',
+            {
+              format: 'pdf',
+            },
+          ),
+          expression(
+            uri1,
+            '<preface><docTitle>Säädös 1</docTitle></preface><body><p>Teksti 1.</p></body>',
+          ),
+          expression(
+            uri2,
+            '<preface><docTitle>Säädös 2</docTitle></preface><body><componentRef src="main.pdf"/></body>',
+            {
+              format: 'pdf',
+            },
+          ),
+          expression(
+            uri2,
+            '<preface><docTitle>Säädös 2</docTitle></preface><body><p>Teksti 2.</p></body>',
+          ),
+          livePdfStub3,
+        ),
+      },
+      {
+        match: base + uri4,
+        respond: new Response(
+          expression(
+            uri4,
+            '<preface><docTitle>Säädös 4</docTitle></preface><body><p>Teksti 4.</p></body>',
+          ),
+        ),
+      },
+      {
+        match: base + uri5,
+        respond: new Response(
+          expression(
+            uri5,
+            '<preface><docTitle>Säädös 5</docTitle></preface><body><p>Teksti 5.</p></body>',
+          ),
+        ),
+      },
+      { match: base + uri3, respond: new Response(liveXml3) },
+      { match: /\/statute\/list\?.*&documentNumber=/, respond: Response.json([]) },
+      { match: `${base + root}/2025/3/swe@`, respond: new Response(null, { status: 404 }) },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    );
+
+    const search5 = await runToolContract(searchStatutesTool, {
+      collection: 'as_enacted',
+      start_year: 2025,
+      end_year: 2025,
+      limit: 5,
+    });
+    expectTextParity(search5);
+    const data5 = searchStatutesTool.output.parse(search5.structuredContent);
+    expect(data5.items.map(({ number, has_text }) => ({ number, has_text }))).toEqual([
+      { number: '1/2025', has_text: true },
+      { number: '2/2025', has_text: true },
+      { number: '3/2025', has_text: undefined },
+      { number: '4/2025', has_text: true },
+      { number: '5/2025', has_text: true },
+    ]);
+    expect(Object.hasOwn(data5.items[2] ?? {}, 'has_text')).toBe(false);
+    expect(data5.items[2]).toMatchObject({
+      number: '3/2025',
+      uri: uri3,
+      title: 'Verohallinnon päätös yksityisten apteekkien liikevaihdon keskiarvosta vuonna 2023',
+      type: 'Päätös',
+    });
+    expect(data5.notices).toBeUndefined();
+    // 4 requests: /list, XML page, getDocument(4/2025), getDocument(5/2025); zero extra fetch for 3/2025.
+    expect(http.calls).toHaveLength(4);
+    expect(http.calls.some(({ request }) => request.url === base + uri3)).toBe(false);
+
+    // Follow-up detail read fetches full XML for 3/2025 cleanly.
+    const detail3 = await runToolContract(filawGetStatute, {
+      statute: '3/2025',
+      collection: 'as_enacted',
+    });
+    expectTextParity(detail3);
+    expect(detail3.structuredContent).toMatchObject({
+      status: 'found',
+      expression_uri: uri3,
+      title_fin:
+        'Verohallinnon päätös yksityisten apteekkien liikevaihdon keskiarvosta vuonna 2023',
+    });
+
+    // Mixed page: page-sourced PDF stub (omitted) + real contentAbsent XML (false) + normal XML (true) + direct getDocument PDF-only (false).
+    const mixStart = http.calls.length;
+    const mixFilters = 'limit=4&langAndVersion=fin%40&sortBy=number&startYear=2024&endYear=2024';
+    const mixPdfPage = `${root}/2024/10/fin@`;
+    const mixAbsentXml = `${root}/2024/11/fin@`;
+    const mixTextXml = `${root}/2024/12/fin@`;
+    const mixDirectPdf = `${root}/2024/13/fin@`;
+    http.route(
+      {
+        match: `${base + root}/list?${mixFilters}`,
+        respond: Response.json(
+          [mixPdfPage, mixAbsentXml, mixTextXml, mixDirectPdf].map((akn_uri) => ({ akn_uri })),
+        ),
+      },
+      {
+        match: `${base + root}?${mixFilters}`,
+        respond: page(
+          expression(
+            mixPdfPage,
+            '<preface><docTitle>Sivu-PDF</docTitle></preface><body><componentRef src="main.pdf"/></body>',
+            { format: 'pdf' },
+          ),
+          expression(
+            mixAbsentXml,
+            '<preface><docTitle>Otsikkotieto</docTitle></preface><body><hcontainer name="contentAbsent"/></body>',
+          ),
+          expression(
+            mixTextXml,
+            '<preface><docTitle>Tekstilaki</docTitle></preface><body><p>Sisältöä.</p></body>',
+          ),
+        ),
+      },
+      {
+        match: base + mixDirectPdf,
+        respond: new Response(
+          expression(
+            mixDirectPdf,
+            '<preface><docTitle>Suora PDF</docTitle></preface><body><componentRef src="main.pdf"/></body>',
+            { format: 'pdf' },
+          ),
+        ),
+      },
+    );
+
+    const mixed = await runToolContract(searchStatutesTool, {
+      collection: 'as_enacted',
+      start_year: 2024,
+      end_year: 2024,
+      limit: 4,
+    });
+    expectTextParity(mixed);
+    const mixedData = searchStatutesTool.output.parse(mixed.structuredContent);
+    expect(mixedData.items.map(({ number, has_text }) => ({ number, has_text }))).toEqual([
+      { number: '10/2024', has_text: undefined },
+      { number: '11/2024', has_text: false },
+      { number: '12/2024', has_text: true },
+      { number: '13/2024', has_text: false },
+    ]);
+    expect(Object.hasOwn(mixedData.items[0] ?? {}, 'has_text')).toBe(false);
+    expect(mixedData.notices).toEqual([expect.stringContaining('title-only records')]);
+    // 3 requests: /list, XML page, and direct getDocument for 13/2024 (zero fetch for 10/2024).
+    expect(http.calls.slice(mixStart)).toHaveLength(3);
+    expect(
+      http.calls.slice(mixStart).some(({ request }) => request.url === base + mixPdfPage),
+    ).toBe(false);
   });
 });
