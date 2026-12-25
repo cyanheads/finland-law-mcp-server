@@ -8,8 +8,9 @@ import type { Element } from '@xmldom/xmldom';
 import { normalizeIdentifier, parseAddress, provisionIdentifier } from './citation-grammar.js';
 import { getDocument } from './client.js';
 import { editorialScope } from './editorial-scope.js';
-import { type EnactedScope, enactedScope } from './enacted-chapter-scope.js';
+import { type EnactedScope, enactedScope, enactedScopeCovers } from './enacted-chapter-scope.js';
 import {
+  type AmendmentRow,
   actNumber,
   amendmentRows,
   statuteLabel,
@@ -24,12 +25,14 @@ import {
   elementVersion,
   expressionUri,
   first,
+  isNoteAuthorial,
   isPriorWordingNote,
   isProvenAlternativeGroup,
   isProvenSubsectionAlternatives,
   isSubsectionRepeal,
   markdown,
   plain,
+  prefixSubsectionMarker,
   repealedSubsectionNumber,
   repealNoticeTarget,
   soleContent,
@@ -79,6 +82,7 @@ type Resolution = {
   text?: string | undefined;
   heading?: string | undefined;
   label?: string | undefined;
+  variant?: VersionBranch | undefined;
   snapshot_variants?: SnapshotVariant[] | undefined;
   composedParts?: Resolution[] | undefined;
   evidence: Evidence[];
@@ -96,7 +100,32 @@ function uniqueIssues(issues: Issue[]): Issue[] {
   });
 }
 
+/** One annex (`<hcontainer name="attachment">`) collected from `<body><hcontainer name="attachments">`. */
+export type SnapshotAnnex = {
+  selector: string;
+  index: number;
+  path?: string | undefined;
+  heading?: string | undefined;
+  node: Element;
+  priorWording?: { note: Element; node: Element }[] | undefined;
+  editorialNotes?: Element[] | undefined;
+};
+
+/** Resolution outcome for one annex on a dated, exact-version, or as-enacted read. */
+export type AnnexResolution = {
+  snapshot: Snapshot;
+  annex: SnapshotAnnex;
+  text?: string | undefined;
+  snapshot_text?: string | undefined;
+  heading?: string | undefined;
+  hasInlinePriorWording: boolean;
+  evidence: Evidence[];
+  issues: Issue[];
+  state: 'effective' | 'future' | 'absent' | 'repealed' | 'snapshot';
+};
+
 const structural = new Set<string | null>([
+  'part',
   'chapter',
   'section',
   'subsection',
@@ -172,15 +201,27 @@ export function versionGroup(
   const hasUnversioned = roots.some((root) => !elementVersion(root).label);
   if (tag === 'subsection') {
     if (!isProvenSubsectionAlternatives(roots)) return undefined;
-  } else if (
-    hasUnversioned &&
-    !isProvenAlternativeGroup(roots, (current) => {
-      if (isRepeal(current)) return true;
-      const content = soleContent(current);
-      return Boolean(content && isPriorWordingNote(plain(content)));
-    })
-  ) {
-    return undefined;
+  } else {
+    const nonEmptyNums = new Set<string>();
+    let hasNonPlaceholderEmptyNum = false;
+    for (const root of roots) {
+      const num = normalizedNum(root);
+      if (num) nonEmptyNums.add(num);
+      else if (!isPlaceholderRoot(root)) hasNonPlaceholderEmptyNum = true;
+    }
+    if (nonEmptyNums.size > 1 || (nonEmptyNums.size === 1 && hasNonPlaceholderEmptyNum)) {
+      return undefined;
+    }
+    if (
+      !isProvenAlternativeGroup(
+        roots,
+        (current, _next, between) =>
+          isPlaceholderRoot(current) ||
+          (!hasUnversioned && nonEmptyNums.size === 1 && between.length > 0),
+      )
+    ) {
+      return undefined;
+    }
   }
   const labels = new Set<string>();
   const group: { node: Element; label: string | undefined }[] = [];
@@ -194,7 +235,7 @@ export function versionGroup(
       if (index !== nodes.length - 1) return undefined;
     } else {
       if (labels.has(label)) return undefined;
-      if (hasUnversioned && previousLabel !== undefined && previousLabel <= label) return undefined;
+      if (previousLabel !== undefined && previousLabel <= label) return undefined;
       labels.add(label);
       previousLabel = label;
     }
@@ -218,8 +259,47 @@ export function statuteSnapshot(doc: Element) {
   const uri = expressionUri(doc);
   const body = first(doc, 'body');
   const paths = new Map<string, Element[]>();
+  const parts: Element[] = [];
   const chapters: Element[] = [];
   const sections: Element[] = [];
+  const annexes: SnapshotAnnex[] = [];
+  const collectAttachments = (container: Element) => {
+    let pendingPriorNote: Element | undefined;
+    for (const child of children(container)) {
+      if (isNoteAuthorial(child)) {
+        if (isPriorWordingNote(plain(child))) {
+          pendingPriorNote = child;
+        } else if (!pendingPriorNote && annexes.length > 0) {
+          const previous = annexes[annexes.length - 1];
+          if (previous) {
+            if (!previous.editorialNotes) previous.editorialNotes = [];
+            previous.editorialNotes.push(child);
+          }
+        }
+      } else if (child.localName === 'hcontainer' && attr(child, 'name') === 'attachment') {
+        if (pendingPriorNote && annexes.length > 0) {
+          const previous = annexes[annexes.length - 1];
+          if (previous) {
+            if (!previous.priorWording) previous.priorWording = [];
+            previous.priorWording.push({ note: pendingPriorNote, node: child });
+          }
+          pendingPriorNote = undefined;
+        } else {
+          pendingPriorNote = undefined;
+          const index = annexes.length + 1;
+          annexes.push({
+            selector: `attachment_${index}`,
+            index,
+            path: elementPath(child),
+            heading: plain(children(child, 'heading')[0]) || undefined,
+            node: child,
+          });
+        }
+      } else {
+        pendingPriorNote = undefined;
+      }
+    }
+  };
   const visit = (node: Element) => {
     if (attr(node, 'name') === 'entryIntoForce') return;
     const path = elementPath(node);
@@ -228,12 +308,16 @@ export function statuteSnapshot(doc: Element) {
       if (indexed) indexed.push(node);
       else paths.set(path, [node]);
     }
+    if (node.localName === 'part') parts.push(node);
     if (node.localName === 'chapter') chapters.push(node);
     if (node.localName === 'section') sections.push(node);
+    if (node.localName === 'hcontainer' && attr(node, 'name') === 'attachments') {
+      collectAttachments(node);
+    }
     for (const child of children(node)) visit(child);
   };
   if (body) visit(body);
-  return { doc, uri, label: statuteLabel(uri), paths, chapters, sections };
+  return { doc, uri, label: statuteLabel(uri), paths, parts, chapters, sections, annexes };
 }
 
 function controllingVersion(node: Element): ElementVersion {
@@ -302,6 +386,18 @@ function isRepeal(node: Element): boolean {
   return repealContent(node) !== undefined;
 }
 
+function normalizedNum(element: Element): string {
+  return normalizeIdentifier(
+    plain(children(element, 'num')[0]).replace(/^\(|\s*(?:§|luku|kap\.?|[.)])$/giu, ''),
+  );
+}
+
+function isPlaceholderRoot(node: Element): boolean {
+  if (isRepeal(node)) return true;
+  const content = soleContent(node);
+  return Boolean(content && isPriorWordingNote(plain(content)));
+}
+
 function refMatchesAct(text: string, label: string): boolean {
   const expected = actNumber(label);
   const trimmed = text.trim();
@@ -312,15 +408,92 @@ function refMatchesAct(text: string, label: string): boolean {
   return false;
 }
 
+function annexRefMatchesAct(text: string, label: string): boolean {
+  const trimmed = text.trim();
+  const unwrapped =
+    trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1).trim() : trimmed;
+  return refMatchesAct(unwrapped, label);
+}
+
+function annexRepealContent(node: Element, index: number): Element | undefined {
+  const kids = children(node);
+  if (
+    !kids.every(
+      (child) =>
+        child.localName === 'num' || child.localName === 'heading' || child.localName === 'content',
+    )
+  )
+    return undefined;
+  const contents = kids.filter((child) => child.localName === 'content');
+  if (contents.length !== 1) return undefined;
+  const content = contents[0];
+  if (!content) return undefined;
+  if (!children(content).every((child) => child.localName === 'p')) return undefined;
+  const target = repealNoticeTarget(plain(content));
+  if (target?.kind !== 'annex') return undefined;
+  return target.number === undefined || target.number === index ? content : undefined;
+}
+
+function annexHasInlinePriorWording(node: Element): boolean {
+  for (const p of desc(node, 'p')) {
+    if (isPriorWordingNote(plain(p))) return true;
+  }
+  for (const container of desc(node, 'hcontainer')) {
+    if (isNoteAuthorial(container) && isPriorWordingNote(plain(container))) return true;
+  }
+  return false;
+}
+
+function collectAnnexVersionSignals(node: Element) {
+  const labels = new Set<string>();
+  let hasConflict = false;
+  let hasInvalidEntryRef = false;
+  let hasMismatchedEntryRef = false;
+
+  const selfVersion = elementVersion(node);
+  if (selfVersion.conflict) hasConflict = true;
+  if (selfVersion.label) labels.add(selfVersion.label);
+
+  const headingEl = children(node, 'heading')[0];
+  if (headingEl) {
+    const headingVersion = elementVersion(headingEl);
+    if (headingVersion.conflict) hasConflict = true;
+    if (headingVersion.label) labels.add(headingVersion.label);
+  }
+
+  for (const ref of desc(node, 'ref')) {
+    const href = attr(ref, 'href');
+    if (!href?.startsWith('#entryIntoForce_')) continue;
+    const match = /^#entryIntoForce_(\d{8})$/.exec(href)?.[1];
+    if (!match) {
+      hasInvalidEntryRef = true;
+      continue;
+    }
+    if (!annexRefMatchesAct(plain(ref), match)) {
+      hasMismatchedEntryRef = true;
+    }
+    labels.add(match);
+  }
+
+  return {
+    labels: [...labels].sort(),
+    hasConflict,
+    hasInvalidEntryRef,
+    hasMismatchedEntryRef,
+  };
+}
+
 function structuralParts(node: Element): Element[] {
   return children(node).filter(
-    (child) => structural.has(child.localName) || fragments.has(child.localName),
+    (child) =>
+      !isNoteAuthorial(child) &&
+      (structural.has(child.localName) || fragments.has(child.localName)),
   );
 }
 
 function independentlyDatedParts(node: Element): Element[] {
   if (structural.has(node.localName)) return structuralParts(node);
-  const parts = children(node);
+  const parts = children(node).filter((child) => !isNoteAuthorial(child));
   return parts.some(
     (child) => Boolean(elementVersion(child).label) || independentlyDatedParts(child).length > 0,
   )
@@ -338,14 +511,10 @@ function equivalentParent(node: Element, other: Element): boolean {
 }
 
 function predecessorMatches(node: Element, candidate: Element): boolean {
-  const number = (element: Element) =>
-    normalizeIdentifier(
-      plain(children(element, 'num')[0]).replace(/^\(|\s*(?:§|luku|kap\.?|[.)])$/giu, ''),
-    );
   return (
     candidate.localName === node.localName &&
     equivalentParent(node, candidate) &&
-    number(candidate) === number(node)
+    normalizedNum(candidate) === normalizedNum(node)
   );
 }
 
@@ -384,8 +553,8 @@ function previousNode(
   const parent = node.parentElement;
   const oldParent = parent && previousNode(snapshot, parent, branch);
   if (!parent || !oldParent || !node.localName) return undefined;
-  const siblings = children(parent, node.localName);
-  const older = children(oldParent, node.localName);
+  const siblings = children(parent, node.localName).filter((child) => !isNoteAuthorial(child));
+  const older = children(oldParent, node.localName).filter((child) => !isNoteAuthorial(child));
   const candidate = siblings.length === older.length ? older[siblings.indexOf(node)] : undefined;
   return candidate && predecessorMatches(node, candidate) ? candidate : undefined;
 }
@@ -589,10 +758,30 @@ export function statuteHistory(
     return cached;
   }
 
+  function isSettledScoped(row: AmendmentRow | undefined): boolean {
+    return Boolean(
+      asof && row?.scoped && !row.scoped_dates && row.settled_from && asof >= row.settled_from,
+    );
+  }
+
   function cite(snapshot: Snapshot, path: string, label: string | undefined): Evidence {
     const row = label ? amendments.get(label) : undefined;
     const act = label ? actNumber(label) : year && number ? `${number}/${year}` : undefined;
     const [actId, actYear] = act?.split('/') ?? [];
+    let scopedMatch: { path: string; date: string; end?: string | undefined } | undefined;
+    if (row?.scoped_dates) {
+      for (const scope of row.scoped_dates) {
+        if (
+          path === scope.path ||
+          path.startsWith(`${scope.path}__`) ||
+          path.startsWith(`${scope.path}/`)
+        ) {
+          if (!scopedMatch || scope.path.length > scopedMatch.path.length) {
+            scopedMatch = scope;
+          }
+        }
+      }
+    }
     return {
       path,
       expression_uri: snapshot.uri,
@@ -602,19 +791,12 @@ export function statuteHistory(
         row?.uri ??
         (actId && actYear ? `/akn/fi/act/statute/${actYear}/${actId}/${language}@` : undefined),
       effective_from: row
-        ? (row.scoped_dates?.find(
-            (scope) =>
-              path === scope.path ||
-              path.startsWith(`${scope.path}__`) ||
-              path.startsWith(`${scope.path}/`),
-          )?.date ?? (row.starts.length === 1 ? row.starts[0] : undefined))
+        ? (scopedMatch?.date ?? (row.starts.length === 1 ? row.starts[0] : undefined))
         : label
           ? undefined
           : timing.effective_from,
       effective_to: row
-        ? row.ends.length === 1
-          ? row.ends[0]
-          : undefined
+        ? (scopedMatch?.end ?? (row.ends.length === 1 ? row.ends[0] : undefined))
         : label
           ? undefined
           : timing.effective_to,
@@ -752,11 +934,13 @@ export function statuteHistory(
             : a.label.localeCompare(b.label),
     );
     const known = ordered.every(({ evidence, row }, index) => {
-      const previous = ordered[index - 1]?.evidence.effective_from;
+      const prev = ordered[index - 1];
+      const previous =
+        prev && isSettledScoped(prev.row) ? prev.row?.settled_from : prev?.evidence.effective_from;
       return (
         evidence.effective_from &&
         (!previous || previous < evidence.effective_from) &&
-        (!row?.scoped || row.scoped_dates) &&
+        (!row?.scoped || Boolean(row.scoped_dates) || isSettledScoped(row)) &&
         (row?.starts.length ?? 0) <= 1 &&
         (row?.ends.length ?? 0) <= 1
       );
@@ -771,11 +955,11 @@ export function statuteHistory(
       ({ evidence }) => evidence.effective_from && evidence.effective_from > asof,
     );
     const chosen = selected ?? ordered[0] ?? first;
-    const resolved = await resolve(snapshot, chosen.node, path, overlay, true, {
-      label: chosen.label,
-    });
+    const chosenBranch: VersionBranch = { label: chosen.label };
+    const resolved = await resolve(snapshot, chosen.node, path, overlay, true, chosenBranch);
     return {
       ...resolved,
+      variant: chosenBranch,
       snapshot_variants: pending.length ? variants(pending) : undefined,
     };
   }
@@ -839,7 +1023,7 @@ export function statuteHistory(
       const actLevel = actForceResolution(base, path);
       if (actLevel) return actLevel;
       if (
-        (row?.scoped && !row.scoped_dates) ||
+        (row?.scoped && !row.scoped_dates && !isSettledScoped(row)) ||
         (row?.starts.length ?? 0) > 1 ||
         (row?.ends.length ?? 0) > 1
       ) {
@@ -948,15 +1132,7 @@ export function statuteHistory(
             const target = enactedTarget(node, path);
             if (target && !labels.includes(label)) {
               const scope = await amendmentScope(amendment.uri);
-              if (
-                scope &&
-                !scope.some(
-                  (entry) =>
-                    entry.chapter === target.chapter &&
-                    (!entry.section || !target.section || entry.section === target.section),
-                )
-              )
-                continue;
+              if (scope && !enactedScopeCovers(scope, target)) continue;
             }
             const recorded = cite(snapshot, path, label);
             return issue('conflicting_effect', [
@@ -985,7 +1161,14 @@ export function statuteHistory(
       return { ...base, text: raw(), state: 'repealed' };
     }
 
-    if (parts.length === 0) return { ...base, text: raw(), state: asof ? 'effective' : 'snapshot' };
+    const hasAuthorialNotes = Boolean(asof) && children(node).some(isNoteAuthorial);
+    if (parts.length === 0) {
+      return {
+        ...base,
+        text: hasAuthorialNotes ? markdown(node, snapshot.uri, false, isNoteAuthorial) : raw(),
+        state: asof ? 'effective' : 'snapshot',
+      };
+    }
     const resolved = await Promise.all(
       parts.map((part) => resolve(snapshot, part, nodePath(part), overlay, false, branch)),
     );
@@ -1002,6 +1185,7 @@ export function statuteHistory(
       );
     const selectedHeading = resolved.find((part) => part.node.localName === 'heading');
     const altered =
+      hasAuthorialNotes ||
       parts.length !== originalParts.length ||
       resolved.some(
         (part, index) =>
@@ -1021,12 +1205,247 @@ export function statuteHistory(
         composed === undefined
           ? raw()
           : composed && node.localName === 'subsection'
-            ? subsectionMarker(node) + composed
+            ? prefixSubsectionMarker(subsectionMarker(node), composed)
             : composed,
-      composedParts: altered && node.localName === 'chapter' ? resolved : undefined,
+      composedParts:
+        altered && (node.localName === 'chapter' || node.localName === 'part')
+          ? resolved
+          : undefined,
       evidence: [evidence, ...childEvidence],
       issues: issueList,
       state: asof ? 'effective' : 'snapshot',
+    };
+  }
+
+  async function checkUnmarkedAnnex(
+    snapshot: Snapshot,
+    annex: SnapshotAnnex,
+    path: string,
+    asofDate: string,
+  ): Promise<{ reason: Issue['reason']; evidence: Evidence[] } | undefined> {
+    if (!snapshot.label) return undefined;
+    const snapshotEffect = cite(snapshot, path, snapshot.label).effective_from;
+    const beforeFloor = Boolean(firstStart && asofDate < firstStart);
+    if (snapshot !== latest && (!snapshotEffect || asofDate >= snapshotEffect) && !beforeFloor)
+      return undefined;
+    const olderLabel = labels.findLast((label) =>
+      Boolean(snapshot.label && label < snapshot.label),
+    );
+    if (!olderLabel && !beforeFloor && (!snapshotEffect || asofDate >= snapshotEffect))
+      return undefined;
+    const older = olderLabel ? await fetchVersion(olderLabel) : undefined;
+    const candidate =
+      older && annex.path ? older.annexes.find((entry) => entry.path === annex.path) : undefined;
+    if (!candidate || !older) return { reason: 'missing_predecessor', evidence: [] };
+    const earlierSignals = collectAnnexVersionSignals(candidate.node);
+    const earlierEvidence = cite(older, path, earlierSignals.labels[0]);
+    if (!sameWording(annex.node, candidate.node, snapshot.uri)) {
+      return { reason: 'missing_commencement', evidence: [earlierEvidence] };
+    }
+    if (beforeFloor && earlierSignals.labels.length === 0) {
+      return { reason: 'missing_predecessor', evidence: [earlierEvidence] };
+    }
+    return undefined;
+  }
+
+  async function resolveAnnex(annex: SnapshotAnnex, snapshot = latest): Promise<AnnexResolution> {
+    const path = annex.path ?? annex.selector;
+    const raw = markdown(annex.node, snapshot.uri);
+    const heading = annex.heading;
+    const isRepealAnnex = annexRepealContent(annex.node, annex.index) !== undefined;
+    const inlinePrior = annexHasInlinePriorWording(annex.node);
+    const signals = collectAnnexVersionSignals(annex.node);
+    const baseEvidence = signals.labels.length
+      ? signals.labels.map((label) => cite(snapshot, path, label))
+      : [cite(snapshot, path, undefined)];
+    const fail = (
+      reason: Issue['reason'],
+      extra: Evidence[] = [],
+      state: AnnexResolution['state'] = 'snapshot',
+    ): AnnexResolution => ({
+      snapshot,
+      annex,
+      snapshot_text: raw,
+      heading,
+      hasInlinePriorWording: inlinePrior,
+      evidence: [...baseEvidence, ...extra],
+      issues: [{ path, reason }],
+      state,
+    });
+
+    if (!asof) {
+      if (isRepealAnnex) {
+        return {
+          snapshot,
+          annex,
+          text: raw,
+          heading,
+          hasInlinePriorWording: inlinePrior,
+          evidence: baseEvidence,
+          issues: [],
+          state: 'repealed',
+        };
+      }
+      if (inlinePrior) {
+        return {
+          snapshot,
+          annex,
+          snapshot_text: raw,
+          heading,
+          hasInlinePriorWording: true,
+          evidence: baseEvidence,
+          issues: [],
+          state: 'snapshot',
+        };
+      }
+      return {
+        snapshot,
+        annex,
+        text: raw,
+        heading,
+        hasInlinePriorWording: false,
+        evidence: baseEvidence,
+        issues: [],
+        state: 'snapshot',
+      };
+    }
+
+    if (timing.effective_from && asof < timing.effective_from) {
+      return {
+        snapshot,
+        annex,
+        heading,
+        hasInlinePriorWording: inlinePrior,
+        evidence: baseEvidence,
+        issues: [],
+        state: 'absent',
+      };
+    }
+    if (timing.endIssue) return fail(timing.endIssue, repealEvidence);
+    if (timing.effective_to && asof > timing.effective_to) {
+      return {
+        snapshot,
+        annex,
+        ...(timing.repeals.length ? { text: raw } : {}),
+        heading,
+        hasInlinePriorWording: inlinePrior,
+        evidence: timing.repeals.length ? [...repealEvidence, ...baseEvidence] : baseEvidence,
+        issues: [],
+        state: timing.repeals.length ? 'repealed' : 'absent',
+      };
+    }
+    if (inlinePrior) return fail('ambiguous_element_identity');
+    if (signals.hasConflict || signals.hasMismatchedEntryRef)
+      return fail('ambiguous_element_identity');
+    if (signals.hasInvalidEntryRef) return fail('missing_commencement');
+    if (signals.labels.length > 1) return fail('staggered_or_conditional_commencement');
+
+    const label = signals.labels[0];
+    const row = label ? amendments.get(label) : undefined;
+    const ev = baseEvidence[0] ?? cite(snapshot, path, label);
+    const annexScopedUnsettled = Boolean(
+      row?.scoped && (!row.settled_from || asof < row.settled_from),
+    );
+    if (annexScopedUnsettled || (row?.starts.length ?? 0) > 1 || (row?.ends.length ?? 0) > 1) {
+      return fail('staggered_or_conditional_commencement');
+    }
+    if (!ev.effective_from) return fail('missing_commencement');
+
+    if (!label) {
+      const unmarked = await checkUnmarkedAnnex(snapshot, annex, path, asof);
+      if (unmarked) return fail(unmarked.reason, unmarked.evidence);
+    }
+
+    if (ev.effective_to && asof > ev.effective_to) {
+      const previousLabel = labels.findLast((item) => Boolean(label && item < label));
+      const older = previousLabel ? await fetchVersion(previousLabel) : undefined;
+      const olderAnnex =
+        older && annex.path ? older.annexes.find((entry) => entry.path === annex.path) : undefined;
+      return fail(
+        'unconfirmed_restoration',
+        older && olderAnnex
+          ? [cite(older, path, collectAnnexVersionSignals(olderAnnex.node).labels[0])]
+          : [],
+      );
+    }
+
+    if (asof < ev.effective_from) {
+      if (!label) {
+        return {
+          snapshot,
+          annex,
+          heading,
+          hasInlinePriorWording: false,
+          evidence: baseEvidence,
+          issues: [],
+          state: 'absent',
+        };
+      }
+      const predecessorLabel = labels.findLast(
+        (item) => item < label && (snapshot.label === undefined || item < snapshot.label),
+      );
+      if (!predecessorLabel) return fail('missing_predecessor', [], 'future');
+      const older = await fetchVersion(predecessorLabel);
+      if (!older) return fail('missing_predecessor', [], 'future');
+      const olderAnnex = annex.path
+        ? older.annexes.find((entry) => entry.path === annex.path)
+        : undefined;
+      if (!olderAnnex) return fail('missing_predecessor', [cite(older, path, undefined)], 'future');
+      const predecessor = await resolveAnnex(olderAnnex, older);
+      return {
+        ...predecessor,
+        snapshot_text: raw,
+        evidence: [ev, ...predecessor.evidence],
+        state:
+          isRepealAnnex && predecessor.state === 'effective' && !predecessor.issues.length
+            ? 'effective'
+            : 'future',
+      };
+    }
+
+    if (label) {
+      const competing = [...amendments].filter(
+        ([otherLabel, amendment]) =>
+          otherLabel < label &&
+          amendment.starts.some(
+            (start) => ev.effective_from && start > ev.effective_from && start <= asof,
+          ),
+      );
+      for (const [otherLabel] of competing) {
+        const candidate = labels.includes(otherLabel) ? await fetchVersion(otherLabel) : undefined;
+        if (!candidate) {
+          const recorded = cite(snapshot, path, otherLabel);
+          return fail('conflicting_effect', [
+            {
+              ...recorded,
+              expression_uri: labels.includes(otherLabel)
+                ? `${expressionPrefix}${otherLabel}`
+                : snapshot.uri,
+            },
+          ]);
+        }
+        const otherAnnex = annex.path
+          ? candidate.annexes.find((entry) => entry.path === annex.path)
+          : undefined;
+        if (!otherAnnex) continue;
+        const otherSignals = collectAnnexVersionSignals(otherAnnex.node);
+        if (!otherSignals.labels.includes(otherLabel)) continue;
+        const otherEvidence = cite(candidate, path, otherLabel);
+        if (!otherEvidence.effective_to || asof <= otherEvidence.effective_to) {
+          return fail('conflicting_effect', [otherEvidence]);
+        }
+      }
+    }
+
+    return {
+      snapshot,
+      annex,
+      text: raw,
+      heading,
+      hasInlinePriorWording: false,
+      evidence: baseEvidence,
+      issues: [],
+      state: isRepealAnnex ? 'repealed' : 'effective',
     };
   }
 
@@ -1038,6 +1457,9 @@ export function statuteHistory(
       return !branch && group
         ? resolveVersions(snapshot, group, path)
         : resolve(snapshot, node, path, undefined, false, branch);
+    },
+    resolveAnnex(annex: SnapshotAnnex, snapshot = latest) {
+      return resolveAnnex(annex, snapshot);
     },
     resolveGroup: (group: NonNullable<ReturnType<typeof versionGroup>>, snapshot: Snapshot) => {
       const node = group[0]?.node;

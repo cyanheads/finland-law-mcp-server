@@ -6,14 +6,14 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { Element } from '@xmldom/xmldom';
-import { normalizeIdentifier } from './citation-grammar.js';
+import { normalizeIdentifier, provisionIdentifier } from './citation-grammar.js';
 import { getDocument, listDocuments } from './client.js';
 import { documentTitle, keywords } from './document-metadata.js';
 import { pdfAvailability } from './request.js';
 import { documentPath, finlexApiBase } from './routes.js';
 import { sourceShapeError } from './source-shape-error.js';
 import { type Language, statuteSlugs, translationSlug } from './vocabulary.js';
-import { attr, children, desc, expressionUri, first, markdown, plain } from './xml.js';
+import { attr, children, desc, elementPath, expressionUri, first, markdown, plain } from './xml.js';
 
 const helsinkiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Helsinki' });
 
@@ -241,36 +241,33 @@ export function commencementBlocks(doc: Element) {
   return [...original, ...amendments];
 }
 
-const commencementPredicate =
-  /\b(?:tulee|tulevat)\b[^.!?]{0,50}\bvoimaan\b|\bträder\b[^.!?]{0,50}\bi kraft\b/iu;
-const commencementException = /\b(?:kuitenkin|dock|paitsi|utom)\b/iu;
-const decreeCommencement =
-  /(?:voimaantulosta säädetään|ikraftträdandet föreskrivs|\bvoimaan\b[^.!?]{0,50}asetuksella|\bi kraft\b[^.!?]{0,50}förordning)/iu;
+/** Scoped commencement date (and optional temporary end date) for one structural path. */
+export type ScopedDate = {
+  path: string;
+  date: string;
+  end?: string | undefined;
+};
 
-function commencementStatements(block: Element): string[] {
-  return desc(block, 'p').flatMap((paragraph) =>
-    plain(paragraph).split(/(?<=[.!?])\s+(?=[A-ZÅÄÖ])/u),
-  );
-}
+/** Amendment act metadata, commencement scope, and settled-date summary. */
+export type AmendmentRow = {
+  act: string;
+  uri: string;
+  starts: string[];
+  ends: string[];
+  note?: string | undefined;
+  block?: string | undefined;
+  scoped: boolean;
+  scoped_dates?: ScopedDate[] | undefined;
+  settled_from?: string | undefined;
+  preparatory_works: string[];
+};
 
-function hasScopedCommencement(block: Element): boolean {
-  // An explicit exception, separate commencement, or decree can defeat the row-level date.
-  // A transition that only applies previous wording to earlier facts leaves the start date intact.
-  const statements = commencementStatements(block);
-  const predicates = new RegExp(commencementPredicate.source, 'giu');
-  const startCount = statements.reduce(
-    (count, statement) => count + (statement.match(predicates)?.length ?? 0),
-    0,
-  );
-  return (
-    startCount > 1 ||
-    statements.some(
-      (statement) =>
-        (commencementPredicate.test(statement) && commencementException.test(statement)) ||
-        decreeCommencement.test(statement),
-    )
-  );
-}
+type SectionIndex = {
+  hasParts: boolean;
+  byChapter: Map<string, Set<string>>;
+  byChapterSection: Map<string, Set<string>>;
+  bySection: Map<string, Set<string>>;
+};
 
 const monthsFin =
   'tammikuuta helmikuuta maaliskuuta huhtikuuta toukokuuta kesäkuuta heinäkuuta elokuuta syyskuuta lokakuuta marraskuuta joulukuuta'.split(
@@ -280,47 +277,836 @@ const monthsSwe =
   'januari februari mars april maj juni juli augusti september oktober november december'.split(
     ' ',
   );
+const monthNumbers = new Map<string, number>([
+  ...monthsFin.map((name, idx) => [name, idx + 1] as const),
+  ...monthsSwe.map((name, idx) => [name, idx + 1] as const),
+]);
+const finMonthPattern = monthsFin.join('|');
+const sweMonthPattern = monthsSwe.join('|');
+const allMonthPattern = `${finMonthPattern}|${sweMonthPattern}`;
 
-function textDate(statement: string): string | undefined {
-  const numeric = /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/u.exec(statement);
-  const written = /\b(\d{1,2})\s+(?:päivänä\s+)?(\p{L}+)\s+(\d{4})\b/iu.exec(statement);
-  const word = written?.[2]?.toLowerCase();
-  const month = word ? Math.max(monthsFin.indexOf(word), monthsSwe.indexOf(word)) + 1 : 0;
-  const value = numeric ?? written;
-  const monthNumber = numeric?.[2] ? Number(numeric[2]) : month;
-  if (!value?.[3] || !value[1] || !monthNumber) return;
-  const date = `${value[3]}-${String(monthNumber).padStart(2, '0')}-${value[1].padStart(2, '0')}`;
-  const parsed = Date.parse(date);
-  if (Number.isFinite(parsed) && new Date(parsed).toISOString().startsWith(date)) return date;
+const calendarDatePattern = new RegExp(
+  String.raw`(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(?<!\d)(\d{1,2}) (?:päivänä )?(${allMonthPattern}) (\d{4})(?!\d)`,
+  'gi',
+);
+const leadingStartDatePattern = new RegExp(
+  String.raw`^(?:(?:kuitenkin|dock) )?(?:(?:jo|vasta|redan|först) )?(?:den )?(?:(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(\d{1,2}) (?:päivänä )?(${allMonthPattern}) (\d{4})(?!\d))`,
+  'i',
+);
+
+const commencementPredicate =
+  /\b(?:tulee|tulevat)\b[^.!?]{0,50}(?<![\p{L}\d])voimaan(?![\p{L}])|\bträder\b(?:[^.!?]|(?<=\b(?:kap|mom|st))\.){0,50}\bi kraft(?![\p{L}\d])/giu;
+const commencementException = /\b(?:kuitenkin|dock|paitsi|utom)\b/iu;
+const finnishSubordinateBefore =
+  /\b(?:kunnes|jonka\s+aikana|jolloin|ennen\s+kuin)\b[^.!?,;]{0,80}$/iu;
+const finnishSubordinateAfter = /^\s+(?:tullessa|tultua)\b/iu;
+const swedishSubordinateBefore =
+  /(?:(?<![\p{L}\d])(?:innan|när|då|den dag(?:\s+då)?|under\s+vilket|medan)(?![\p{L}\d])[^.!?,;]{0,50}|\btills\b[^.!?,;]{0,70}|\bsom\s+(?:(?:inte|redan|samtidigt|senare|först|då|nu)\s+){0,2})$/iu;
+
+const finnishDecree =
+  /voimaantulosta\s+säädetään|(?<![\p{L}\d])voimaan(?!\p{L}|\s+(?:tullessa|tultua)\b)[^.!?]{0,50}asetuksella/iu;
+const swedishDecreeOrder = /\bi kraft\b[^.!?]{0,50}förordning/giu;
+const swedishSeparateDeferral =
+  /\bikraftträdandet?\b[^.!?,;]{0,50}(?:föreskrivs|utfärdas|bestäms|stadgas)\b/giu;
+const swedishTemporalPrep = /(?<![\p{L}\d])(?:vid|före|efter)(?![\p{L}\d])[^.!?,;]{0,30}$/iu;
+
+const finValidityEndPattern = new RegExp(
+  String.raw`(?<![\p{L}\d])(?:on|ovat)\s+(?:kuitenkin\s+)?(?:väliaikaisesti\s+)?voimassa\s+(?:(?<day>\d{1,2})\s+päivään\s+(?<month>${finMonthPattern})\s+(?<year>\d{4})|(?<numDay>\d{1,2})\.(?<numMonth>\d{1,2})\.(?<numYear>\d{4})(?!\s*\/|\d)|vuoden\s+(?<endYear>\d{4})\s+loppuun)(?:\s+(?:saakka|asti))?(?!\p{L})`,
+  'giu',
+);
+const sweValidityEndPattern = new RegExp(
+  String.raw`(?<![\p{L}\d])(?:gäller(?:\s+dock)?|är(?:\s+dock)?\s+(?:temporärt\s+)?i\s+kraft)\s+(?:(?:till(?:\s+och\s+med)?|t\.o\.m\.)\s+(?:den\s+)?(?:(?<day>\d{1,2})\s+(?<month>${sweMonthPattern})\s+(?<year>\d{4})|(?<numDay>\d{1,2})\.(?<numMonth>\d{1,2})\.(?<numYear>\d{4})(?!\s*\/|\d))|till\s+utgången\s+av\s+(?:år\s+)?(?<endYear>\d{4}))(?!\p{L})`,
+  'giu',
+);
+const elidedValidityEndPattern = new RegExp(
+  String.raw`(?:(?<day>\d{1,2})\s+päivään\s+(?<finMonth>${finMonthPattern})\s+(?<year>\d{4})|(?<numDay>\d{1,2})\.(?<numMonth>\d{1,2})\.(?<numYear>\d{4})(?!\s*\/|\d)|vuoden\s+(?<endYear>\d{4})\s+loppuun|(?:till(?:\s+och\s+med)?|t\.o\.m\.)\s+(?:den\s+)?(?:(?<sweDay>\d{1,2})\s+(?<sweMonth>${sweMonthPattern})\s+(?<sweYear>\d{4})|(?<sweNumDay>\d{1,2})\.(?<sweNumMonth>\d{1,2})\.(?<sweNumYear>\d{4})(?!\s*\/|\d))|till\s+utgången\s+av\s+(?:år\s+)?(?<sweEndYear>\d{4}))(?:\s+(?:saakka|asti))?(?!\p{L})`,
+  'giu',
+);
+
+const generalStatementOpener = /^(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning))\b/i;
+const generalEndOpener = /^(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning)|Se|Den)\b/i;
+const trailingActCitations = /(?:\s*\(\s*\d{1,2}\.\d{1,2}\.\d{4}\s*\/\s*\d{1,4}\s*\))+\s*$/g;
+const trailingApplicationClause =
+  /^,?\s*(?:ja|sekä|och|samt) (?:(?:sitä|niitä|den|de) )?(?:sovelletaan|tillämpas)\b/i;
+const leadingClauseConjunction = /^,?\s*(?:ja|sekä|och|samt) /i;
+const trailingValidityConnector =
+  /^,?\s*(?:(?:ja|sekä|och|samt) )?(?:(?:se|ne|den|de) )?(?=(?:on|ovat) (?:kuitenkin )?(?:väliaikaisesti )?voimassa\b|(?:gäller(?: dock)?|är(?: dock)? (?:temporärt )?i kraft)\b)/i;
+
+const provisionOpenerFin = /^(?:(?:Tämän )?(?:lain|asetuksen)|Sen) /i;
+const provisionOpenerSwe =
+  /^(?:(?:Bestämmelserna|Bestämmelsen) i |(?:Denna )?(?:lags|lagens|förordnings|förordningens) |Lagens |Förordningens )/i;
+const provisionTrailerSwe = / i denna (?:lag|förordning)$/i;
+const provisionListSeparator = /\s*,\s*| (?:ja|sekä|och|samt) /i;
+const chapterItemPrefix = new RegExp(String.raw`^(${provisionIdentifier}) (?:luvun|kap\.?) `, 'i');
+const sectionSubsectionItem = new RegExp(
+  String.raw`^(${provisionIdentifier})\s*§(?::n)? ([1-9]\d*)(?: (momentti|mom\.?))?$`,
+  'i',
+);
+const bareSectionItem = new RegExp(`^(${provisionIdentifier})$`, 'i');
+const bareSubsecItem = /^([1-9]\d*)$/;
+const closingSubsecItem = /^([1-9]\d*) (?:momentti|mom\.?)$/i;
+
+function parseWholeSectionRange(text: string, start: number, end: number): string | undefined {
+  let e = end;
+  while (e > start && text.charCodeAt(e - 1) === 167) e--;
+  if (e === end || end - e > 2) return undefined;
+  while (e > start && text.charCodeAt(e - 1) === 32) e--;
+  if (e === start) return undefined;
+  const first = text.charCodeAt(start);
+  if (first < 49 || first > 57) return undefined;
+  let i = start + 1;
+  while (i < e && text.charCodeAt(i) >= 48 && text.charCodeAt(i) <= 57) i++;
+  if (i === e) return text.slice(start, e);
+  const digitsEnd = i;
+  while (i < e && text.charCodeAt(i) === 32) i++;
+  if (i !== e - 1) return undefined;
+  const letter = text.charCodeAt(i);
+  if (letter >= 97 && letter <= 122)
+    return digitsEnd === i ? text.slice(start, e) : text.slice(start, digitsEnd) + text[i];
+  if (letter >= 65 && letter <= 90)
+    return text.slice(start, digitsEnd) + String.fromCharCode(letter + 32);
   return undefined;
 }
 
-function scopedDates(block: Element): { path: string; date: string }[] | undefined {
-  const scoped = commencementStatements(block).filter((statement) =>
-    commencementPredicate.test(statement),
+function fastNormalizeId(input: string): string {
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 122))) return normalizeIdentifier(input);
+  }
+  return input;
+}
+
+function normalizeCommencementText(text: string): string {
+  const folded = /[\u00a0\t\r\n]/u.test(text) ? text.replace(/[\u00a0\t\r\n]+/gu, ' ') : text;
+  return (folded.includes('  ') ? folded.replace(/ {2,}/gu, ' ') : folded).trim();
+}
+
+function splitCommencementStatements(paragraph: string): string[] {
+  const normalized = normalizeCommencementText(paragraph);
+  return normalized ? normalized.split(/(?<=[.!?]) (?=[A-ZÅÄÖ])/u) : [];
+}
+
+function commencementStatements(block: Element): string[] {
+  return desc(block, 'p').flatMap((paragraph) => splitCommencementStatements(plain(paragraph)));
+}
+
+const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function parseCalendarDate(year: string, month: number, day: string): string | undefined {
+  const y = Number(year);
+  const d = Number(day);
+  if (!y || month < 1 || month > 12 || d < 1) return undefined;
+  const maxDay =
+    month === 2 && y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : monthDays[month - 1];
+  if (!maxDay || d > maxDay) return undefined;
+  return `${year}-${String(month).padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
+function dateFromGroups(
+  groups: Record<string, string | undefined> | undefined,
+): string | undefined {
+  if (!groups) return undefined;
+  if (groups.endYear) return parseCalendarDate(groups.endYear, 12, '31');
+  if (groups.sweEndYear) return parseCalendarDate(groups.sweEndYear, 12, '31');
+  if (groups.numYear && groups.numMonth && groups.numDay)
+    return parseCalendarDate(groups.numYear, Number(groups.numMonth), groups.numDay);
+  if (groups.sweNumYear && groups.sweNumMonth && groups.sweNumDay)
+    return parseCalendarDate(groups.sweNumYear, Number(groups.sweNumMonth), groups.sweNumDay);
+  const word = (groups.month ?? groups.finMonth ?? groups.sweMonth)?.toLowerCase();
+  const month = word ? (monthNumbers.get(word) ?? 0) : 0;
+  const year = groups.year ?? groups.sweYear;
+  const day = groups.day ?? groups.sweDay;
+  if (year && day && month) return parseCalendarDate(year, month, day);
+  return undefined;
+}
+
+function dateFromMatch(match: RegExpExecArray | RegExpMatchArray | null): string | undefined {
+  if (!match) return undefined;
+  if (match[3] && match[2] && match[1])
+    return parseCalendarDate(match[3], Number(match[2]), match[1]);
+  const month = match[5] ? (monthNumbers.get(match[5].toLowerCase()) ?? 0) : 0;
+  if (match[6] && match[4] && month) return parseCalendarDate(match[6], month, match[4]);
+  return undefined;
+}
+
+type DateMatch = { date: string; index: number; end: number };
+
+function extractDateMatches(normalized: string): DateMatch[] {
+  const matches: DateMatch[] = [];
+  calendarDatePattern.lastIndex = 0;
+  for (
+    let match = calendarDatePattern.exec(normalized);
+    match;
+    match = calendarDatePattern.exec(normalized)
+  ) {
+    const date = dateFromMatch(match);
+    if (date) {
+      matches.push({ date, index: match.index, end: match.index + match[0].length });
+    }
+  }
+  return matches;
+}
+
+/** Extract all valid calendar dates from a commencement statement, ignoring act citations like `(8.11.2024/602)`. */
+export function textDates(statement: string): string[] {
+  return extractDateMatches(normalizeCommencementText(statement)).map(({ date }) => date);
+}
+
+type PredicateMatch = { index: number; end: number; text: string; language: 'fin' | 'swe' };
+
+function realCommencementMatches(normalized: string, lower: string): PredicateMatch[] {
+  if (!lower.includes('voimaan') && !lower.includes('i kraft')) return [];
+  const matches: PredicateMatch[] = [];
+  for (const match of normalized.matchAll(commencementPredicate)) {
+    const start = match.index;
+    if (start === undefined) continue;
+    const text = match[0];
+    const end = start + text.length;
+    const before = normalized.slice(Math.max(0, start - 80), start);
+    const after = normalized.slice(end, end + 24);
+    if (/^tule/iu.test(text)) {
+      if (
+        finnishSubordinateAfter.test(after) ||
+        /\btultua\s+voimaan$/iu.test(text) ||
+        finnishSubordinateBefore.test(before)
+      )
+        continue;
+      matches.push({ index: start, end, text, language: 'fin' });
+    } else {
+      if (swedishSubordinateBefore.test(before)) continue;
+      matches.push({ index: start, end, text, language: 'swe' });
+    }
+  }
+  return matches;
+}
+
+function isDecreeCommencement(normalized: string, lower: string): boolean {
+  if (lower.includes('voimaan') && finnishDecree.test(normalized)) return true;
+  if (lower.includes('förordning')) {
+    for (const match of normalized.matchAll(swedishDecreeOrder)) {
+      const start = match.index ?? 0;
+      const before = normalized.slice(Math.max(0, start - 60), start);
+      if (!swedishSubordinateBefore.test(before)) return true;
+    }
+  }
+  if (lower.includes('ikraftträdande')) {
+    for (const match of normalized.matchAll(swedishSeparateDeferral)) {
+      const start = match.index ?? 0;
+      const before = normalized.slice(Math.max(0, start - 40), start);
+      if (!swedishTemporalPrep.test(before)) return true;
+    }
+  }
+  return false;
+}
+
+type ValidityEndMatch = { index: number; end: number; date: string | undefined };
+
+function extractValidityEnds(normalized: string, lower: string): ValidityEndMatch[] {
+  const matches: ValidityEndMatch[] = [];
+  if (lower.includes('voimassa')) {
+    for (const match of normalized.matchAll(finValidityEndPattern)) {
+      if (match.index === undefined) continue;
+      matches.push({
+        index: match.index,
+        end: match.index + match[0].length,
+        date: dateFromGroups(match.groups),
+      });
+    }
+  }
+  if (lower.includes('gäller') || lower.includes('i kraft')) {
+    for (const match of normalized.matchAll(sweValidityEndPattern)) {
+      if (match.index === undefined) continue;
+      matches.push({
+        index: match.index,
+        end: match.index + match[0].length,
+        date: dateFromGroups(match.groups),
+      });
+    }
+  }
+  return matches.sort((a, b) => a.index - b.index);
+}
+
+function buildSectionIndex(doc: Element): SectionIndex {
+  const body = first(doc, 'body');
+  const byChapter = new Map<string, Set<string>>();
+  const byChapterSection = new Map<string, Set<string>>();
+  const bySection = new Map<string, Set<string>>();
+  let hasParts = false;
+  const add = (map: Map<string, Set<string>>, key: string, value: string) => {
+    const set = map.get(key);
+    if (set) set.add(value);
+    else map.set(key, new Set([value]));
+  };
+  const visit = (node: Element) => {
+    if (attr(node, 'name') === 'entryIntoForce') return;
+    const path = elementPath(node);
+    if (node.localName === 'part') hasParts = true;
+    if (node.localName === 'chapter' && path) {
+      const chp = /(?:^|__)chp_([^_]+)$/iu.exec(path)?.[1];
+      if (chp) add(byChapter, normalizeIdentifier(chp), path);
+    }
+    if (node.localName === 'section' && path) {
+      const sec = /(?:^|__)sec_([^_]+)$/iu.exec(path)?.[1];
+      if (sec) {
+        const secId = normalizeIdentifier(sec);
+        add(bySection, secId, path);
+        const chp = /(?:^|__)chp_([^_]+)__/iu.exec(path)?.[1];
+        if (chp) add(byChapterSection, `${normalizeIdentifier(chp)}:${secId}`, path);
+      }
+    }
+    for (const child of children(node)) visit(child);
+  };
+  if (body) visit(body);
+  return { hasParts, byChapter, byChapterSection, bySection };
+}
+
+function resolveScopedPath(
+  chapter: string | undefined,
+  section: string,
+  subsection: number | undefined,
+  index: SectionIndex | undefined,
+): string | undefined {
+  let sectionPath: string | undefined;
+  if (!index) {
+    if (!chapter) return undefined;
+    sectionPath = `chp_${chapter}__sec_${section}`;
+  } else if (chapter) {
+    const exact = index.byChapterSection.get(`${chapter}:${section}`);
+    if (exact && exact.size > 1) return undefined;
+    if (exact && exact.size === 1) {
+      sectionPath = exact.values().next().value;
+    } else {
+      const chapters = index.byChapter.get(chapter);
+      if (chapters && chapters.size === 1) {
+        const chpPath = chapters.values().next().value;
+        sectionPath = chpPath ? `${chpPath}__sec_${section}` : undefined;
+      } else if (
+        (!chapters || chapters.size === 0) &&
+        !index.hasParts &&
+        index.byChapter.size > 0
+      ) {
+        sectionPath = `chp_${chapter}__sec_${section}`;
+      } else {
+        return undefined;
+      }
+    }
+  } else {
+    const matches = index.bySection.get(section);
+    if (matches?.size !== 1) return undefined;
+    sectionPath = matches.values().next().value;
+  }
+  if (!sectionPath) return undefined;
+  return subsection !== undefined ? `${sectionPath}__subsec_${subsection}` : sectionPath;
+}
+
+const hasConjunctionSeparator = / (?:ja|sekä|och|samt) /i;
+
+function parseProvisionScope(
+  subject: string,
+  index: SectionIndex | undefined,
+  onPath: (path: string) => boolean,
+): boolean {
+  let stripped = subject.trim();
+  if (!stripped) return false;
+  const firstCode = stripped.charCodeAt(0);
+  if (firstCode < 48 || firstCode > 57) {
+    stripped = stripped.replace(provisionOpenerFin, '').replace(provisionOpenerSwe, '').trim();
+  }
+  if (stripped.length > 10 && stripped.includes(' i ')) {
+    stripped = stripped.replace(provisionTrailerSwe, '').trim();
+  }
+  if (!stripped) return false;
+
+  let chapter: string | undefined;
+  const pendingSections: { chapter: string | undefined; section: string }[] = [];
+  let pendingSubsecOwner: { chapter: string | undefined; section: string } | undefined;
+  const pendingSubsecs: number[] = [];
+  let emitted = 0;
+
+  const emit = (itemChapter: string | undefined, section: string, subsection?: number): boolean => {
+    const path = resolveScopedPath(itemChapter, section, subsection, index);
+    if (!path || !onPath(path)) return false;
+    emitted++;
+    return true;
+  };
+
+  const handleSegment = (text: string, segStart: number, segEnd: number): boolean => {
+    let start = segStart;
+    let end = segEnd;
+    while (start < end && text.charCodeAt(start) === 32) start++;
+    while (end > start && text.charCodeAt(end - 1) === 32) end--;
+    if (start >= end) return false;
+
+    if (pendingSubsecOwner) {
+      const part = text.slice(start, end);
+      const closing = closingSubsecItem.exec(part);
+      if (closing?.[1]) {
+        const num = Number(closing[1]);
+        if (!Number.isSafeInteger(num)) return false;
+        pendingSubsecs.push(num);
+        for (const subsection of pendingSubsecs) {
+          if (!emit(pendingSubsecOwner.chapter, pendingSubsecOwner.section, subsection))
+            return false;
+        }
+        pendingSubsecOwner = undefined;
+        pendingSubsecs.length = 0;
+        return true;
+      }
+      const bare = bareSubsecItem.exec(part);
+      if (bare?.[1]) {
+        const num = Number(bare[1]);
+        if (!Number.isSafeInteger(num)) return false;
+        pendingSubsecs.push(num);
+        return true;
+      }
+      return false;
+    }
+
+    // Fast path for plain `<section> §` segments without a chapter prefix.
+    if (text.charCodeAt(end - 1) === 167 && end - start <= 10) {
+      const fastSection = parseWholeSectionRange(text, start, end);
+      if (fastSection) {
+        for (const pending of pendingSections) {
+          if (!emit(pending.chapter, pending.section)) return false;
+        }
+        pendingSections.length = 0;
+        return emit(chapter, fastSection);
+      }
+    }
+
+    const part = text.slice(start, end);
+    const chpMatch =
+      part.length > 5 && /luvun|kap/i.test(part) ? chapterItemPrefix.exec(part) : null;
+    if (chpMatch?.[1]) {
+      if (pendingSections.length > 0) return false;
+      chapter = fastNormalizeId(chpMatch[1]);
+    }
+    const rest = chpMatch ? part.slice(chpMatch[0].length).trim() : part;
+
+    if (rest.charCodeAt(rest.length - 1) === 167) {
+      const section = parseWholeSectionRange(rest, 0, rest.length);
+      if (!section) return false;
+      for (const pending of pendingSections) {
+        if (!emit(pending.chapter, pending.section)) return false;
+      }
+      pendingSections.length = 0;
+      return emit(chapter, section);
+    }
+
+    const subsecMatch = sectionSubsectionItem.exec(rest);
+    if (subsecMatch?.[1] && subsecMatch[2]) {
+      if (pendingSections.length > 0) return false;
+      const section = fastNormalizeId(subsecMatch[1]);
+      const subsection = Number(subsecMatch[2]);
+      if (!Number.isSafeInteger(subsection)) return false;
+      if (subsecMatch[3]) {
+        return emit(chapter, section, subsection);
+      }
+      pendingSubsecOwner = { chapter, section };
+      pendingSubsecs.push(subsection);
+      return true;
+    }
+
+    const bareSec = bareSectionItem.exec(rest);
+    if (bareSec?.[1]) {
+      pendingSections.push({ chapter, section: fastNormalizeId(bareSec[1]) });
+      return true;
+    }
+
+    return false;
+  };
+
+  if (hasConjunctionSeparator.test(stripped)) {
+    const parts = stripped.split(provisionListSeparator);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part || !handleSegment(part, 0, part.length)) return false;
+    }
+  } else {
+    let pos = 0;
+    while (pos <= stripped.length) {
+      const comma = stripped.indexOf(',', pos);
+      const end = comma === -1 ? stripped.length : comma;
+      if (!handleSegment(stripped, pos, end)) return false;
+      if (comma === -1) break;
+      pos = comma + 1;
+    }
+  }
+
+  return pendingSections.length === 0 && pendingSubsecOwner === undefined && emitted > 0;
+}
+
+function stripTrailingActCitations(statement: string): string {
+  return statement.replace(trailingActCitations, '').trim();
+}
+
+function skipSpaces(text: string, offset: number): number {
+  let i = offset;
+  while (i < text.length && text.charCodeAt(i) === 32) i++;
+  return i;
+}
+
+type AnalyzedStatement = {
+  text: string;
+  predicates: PredicateMatch[];
+  decree: boolean;
+  validityEnds: ValidityEndMatch[];
+  dates?: DateMatch[] | undefined;
+};
+
+function analyzeStatements(statements: readonly string[]): AnalyzedStatement[] {
+  return statements.map((text) => {
+    const lower = text.toLowerCase();
+    return {
+      text,
+      predicates: realCommencementMatches(text, lower),
+      decree: isDecreeCommencement(text, lower),
+      validityEnds: extractValidityEnds(text, lower),
+    };
+  });
+}
+
+function datesFor(analyzed: AnalyzedStatement): DateMatch[] {
+  if (!analyzed.dates) analyzed.dates = extractDateMatches(analyzed.text);
+  return analyzed.dates;
+}
+
+function parseScopedStartClauses(
+  clauseText: string,
+  predicates: readonly PredicateMatch[],
+  dates: readonly DateMatch[],
+  ends: readonly ValidityEndMatch[],
+  index: SectionIndex | undefined,
+  record: (path: string, date: string, end: string | undefined, fromEndOnly: boolean) => boolean,
+): boolean {
+  const hasApplication = /sovelletaan|tillämpas/i.test(clauseText);
+  let offset = skipSpaces(clauseText, 0);
+  let pIdx = 0;
+  let dIdx = 0;
+  let eIdx = 0;
+  let isFirst = true;
+  let matchedAny = false;
+
+  while (offset < clauseText.length) {
+    const prevOffset = offset;
+    let subject: string;
+    let afterVerbOffset: number;
+    let startDate: string | undefined;
+    let tailOffset: number;
+
+    const firstChar = clauseText.charCodeAt(offset);
+    const invertedSwe =
+      firstChar === 68 || firstChar === 100
+        ? /^Dock\s+träder\s+/i.exec(clauseText.slice(offset, offset + 20))
+        : null;
+    if (invertedSwe) {
+      const searchStart = offset + invertedSwe[0].length;
+      while (pIdx < predicates.length && (predicates[pIdx]?.index ?? 0) < offset) pIdx++;
+      const pred = predicates[pIdx];
+      if (!pred || pred.index < offset) return false;
+      const iKraftStart = pred.end - 'i kraft'.length;
+      if (iKraftStart < searchStart) return false;
+      subject = clauseText.slice(searchStart, iKraftStart).trim();
+      afterVerbOffset = skipSpaces(clauseText, pred.end);
+      const startMatch = leadingStartDatePattern.exec(
+        clauseText.slice(afterVerbOffset, afterVerbOffset + 80),
+      );
+      startDate = dateFromMatch(startMatch);
+      if (!startMatch || !startDate) return false;
+      tailOffset = skipSpaces(clauseText, afterVerbOffset + startMatch[0].length);
+    } else {
+      while (pIdx < predicates.length && (predicates[pIdx]?.index ?? 0) < offset) pIdx++;
+      const nextPred = predicates[pIdx];
+      while (dIdx < dates.length && (dates[dIdx]?.index ?? 0) < offset) dIdx++;
+      const nextDate = dates[dIdx];
+      if (nextPred && (!nextDate || nextPred.index < nextDate.index)) {
+        subject = clauseText.slice(offset, nextPred.index).trim();
+        afterVerbOffset = skipSpaces(clauseText, nextPred.end);
+        const startMatch = leadingStartDatePattern.exec(
+          clauseText.slice(afterVerbOffset, afterVerbOffset + 80),
+        );
+        startDate = dateFromMatch(startMatch);
+        if (!startMatch || !startDate) return false;
+        tailOffset = skipSpaces(clauseText, afterVerbOffset + startMatch[0].length);
+      } else if (!isFirst && nextDate) {
+        // Elided start verb in a multi-date sentence (e.g. `ja 4 luvun 8 §:n 2 momentti vasta 1.1.2027`).
+        const rawSubject = clauseText.slice(offset, nextDate.index).trim();
+        subject =
+          rawSubject.charCodeAt(rawSubject.length - 1) === 167
+            ? rawSubject
+            : rawSubject.replace(/(?:\s+(?:jo|vasta|redan|först))?(?:\s+den)?\s*$/i, '').trim();
+        startDate = nextDate.date;
+        tailOffset = skipSpaces(clauseText, nextDate.end);
+      } else {
+        return false;
+      }
+    }
+
+    let endDate: string | undefined;
+    if (eIdx < ends.length) {
+      const tailWindow = clauseText.slice(tailOffset, tailOffset + 96);
+      const endConn = trailingValidityConnector.exec(tailWindow);
+      if (endConn) {
+        const endStart = tailOffset + endConn[0].length;
+        while (eIdx < ends.length && (ends[eIdx]?.index ?? 0) < endStart) eIdx++;
+        const matchedEnd = ends[eIdx];
+        if (!matchedEnd || matchedEnd.index !== endStart || !matchedEnd.date) return false;
+        endDate = matchedEnd.date;
+        tailOffset = skipSpaces(clauseText, matchedEnd.end);
+      }
+    }
+
+    const scopeOk = parseProvisionScope(subject, index, (path) =>
+      record(path, startDate, endDate, false),
+    );
+    if (!scopeOk) return false;
+    matchedAny = true;
+
+    if (tailOffset >= clauseText.length) break;
+    const nextWindow = clauseText.slice(tailOffset, tailOffset + 48);
+    if (hasApplication && trailingApplicationClause.test(nextWindow)) break;
+    const conj = leadingClauseConjunction.exec(nextWindow);
+    if (!conj) return false;
+    offset = skipSpaces(clauseText, tailOffset + conj[0].length);
+    if (offset <= prevOffset) return false;
+    isFirst = false;
+  }
+
+  return matchedAny;
+}
+
+function parseScopedEndClauses(
+  clauseText: string,
+  explicitEnds: readonly ValidityEndMatch[],
+  generalDate: string,
+  index: SectionIndex | undefined,
+  record: (path: string, date: string, end: string | undefined, fromEndOnly: boolean) => boolean,
+): boolean {
+  const hasApplication = /sovelletaan|tillämpas/i.test(clauseText);
+  let elidedEnds: ValidityEndMatch[] | undefined;
+  let offset = skipSpaces(clauseText, 0);
+  let eIdx = 0;
+  let elIdx = 0;
+  let isFirst = true;
+  let matchedAny = false;
+
+  while (offset < clauseText.length) {
+    const prevOffset = offset;
+    let subject: string;
+    let endDate: string | undefined;
+    let tailOffset: number;
+
+    while (eIdx < explicitEnds.length && (explicitEnds[eIdx]?.index ?? 0) < offset) eIdx++;
+    const nextExplicit = explicitEnds[eIdx];
+    if (nextExplicit) {
+      subject = clauseText.slice(offset, nextExplicit.index).trim();
+      endDate = nextExplicit.date;
+      tailOffset = skipSpaces(clauseText, nextExplicit.end);
+    } else if (!isFirst) {
+      if (!elidedEnds) {
+        elidedEnds = [];
+        for (const match of clauseText.matchAll(elidedValidityEndPattern)) {
+          if (match.index === undefined) continue;
+          elidedEnds.push({
+            index: match.index,
+            end: match.index + match[0].length,
+            date: dateFromGroups(match.groups),
+          });
+        }
+      }
+      while (elIdx < elidedEnds.length && (elidedEnds[elIdx]?.index ?? 0) < offset) elIdx++;
+      const nextElided = elidedEnds[elIdx];
+      if (!nextElided) return false;
+      subject = clauseText.slice(offset, nextElided.index).trim();
+      endDate = nextElided.date;
+      tailOffset = skipSpaces(clauseText, nextElided.end);
+    } else {
+      return false;
+    }
+
+    if (!endDate) return false;
+    const scopeOk = parseProvisionScope(subject, index, (path) =>
+      record(path, generalDate, endDate, true),
+    );
+    if (!scopeOk) return false;
+    matchedAny = true;
+
+    if (tailOffset >= clauseText.length) break;
+    const nextWindow = clauseText.slice(tailOffset, tailOffset + 48);
+    if (hasApplication && trailingApplicationClause.test(nextWindow)) break;
+    const conj = leadingClauseConjunction.exec(nextWindow);
+    if (!conj) return false;
+    offset = skipSpaces(clauseText, tailOffset + conj[0].length);
+    if (offset <= prevOffset) return false;
+    isFirst = false;
+  }
+
+  return matchedAny;
+}
+
+function hasScopedCommencementAnalyzed(analyzed: readonly AnalyzedStatement[]): boolean {
+  // An explicit exception, separate commencement, decree, or scoped temporary end can defeat the row-level date.
+  // A transition that only applies previous wording to earlier facts leaves the start date intact.
+  let startCount = 0;
+  for (const statement of analyzed) {
+    startCount += statement.predicates.length;
+    if (
+      startCount > 1 ||
+      (statement.predicates.length > 0 && commencementException.test(statement.text)) ||
+      statement.decree ||
+      (statement.validityEnds.length > 0 && !generalEndOpener.test(statement.text))
+    )
+      return true;
+  }
+  return false;
+}
+
+/** True when a commencement block has staggered, conditional, decree-deferred, or scoped-temporary timing. */
+export function hasScopedCommencement(block: Element): boolean {
+  return hasScopedCommencementAnalyzed(analyzeStatements(commencementStatements(block)));
+}
+
+function scopedDatesFromAnalyzed(
+  analyzed: readonly AnalyzedStatement[],
+  index: SectionIndex | undefined,
+): ScopedDate[] | undefined {
+  if (analyzed.some((statement) => statement.decree)) return undefined;
+  const relevant = analyzed.filter(
+    (statement) => statement.predicates.length > 0 || statement.validityEnds.length > 0,
   );
-  if (!scoped.length) return;
-  const [general, ...exceptions] = scoped;
+  if (relevant.length < 2) return undefined;
+  const [general, ...exceptions] = relevant;
   if (
     !general ||
-    !/^(?:Tämä laki|Denna lag)\b/iu.test(general) ||
-    commencementException.test(general)
+    !generalStatementOpener.test(general.text) ||
+    commencementException.test(general.text) ||
+    general.predicates.length !== 1 ||
+    general.validityEnds.length > 0
   )
-    return;
-  const result: { path: string; date: string }[] = [];
+    return undefined;
+
+  const generalDates = datesFor(general);
+  const generalDate = generalDates[0]?.date;
+  if (!generalDate || generalDates.length !== 1) return undefined;
+
+  const byPath = new Map<string, ScopedDate>();
+  const record = (
+    path: string,
+    date: string,
+    end: string | undefined,
+    fromEndOnly: boolean,
+  ): boolean => {
+    const existing = byPath.get(path);
+    if (!existing) {
+      if (end && end < date) return false;
+      byPath.set(path, end ? { path, date, end } : { path, date });
+      return true;
+    }
+    if (fromEndOnly) {
+      if (end && end < existing.date) return false;
+      if (existing.end && existing.end !== end) return false;
+      existing.end = end;
+      return true;
+    }
+    if (existing.date !== date) return false;
+    if (end) {
+      if (end < existing.date) return false;
+      if (existing.end && existing.end !== end) return false;
+      existing.end = end;
+    }
+    return true;
+  };
+
   for (const statement of exceptions) {
-    const scope =
-      /^(?:Lain\s+)?(\d+(?:\s*[a-z])?)\s+(?:luvun|kap\.)\s+(\d+(?:\s*[a-z])?)\s*§\s+(?:tulee|träder)\b/iu.exec(
-        statement,
-      );
-    const date = textDate(statement);
-    if (!scope?.[1] || !scope[2] || !date) return;
-    result.push({
-      path: `chp_${normalizeIdentifier(scope[1])}__sec_${normalizeIdentifier(scope[2])}`,
-      date,
-    });
+    if (generalStatementOpener.test(statement.text)) return undefined;
+    const clean = stripTrailingActCitations(statement.text)
+      .replace(/[.!?]\s*$/u, '')
+      .trim();
+    const limit = clean.length;
+    const hasStart = statement.predicates.length > 0;
+    const ok = hasStart
+      ? parseScopedStartClauses(
+          clean,
+          statement.predicates.filter((item) => item.end <= limit),
+          datesFor(statement).filter((item) => item.end <= limit),
+          statement.validityEnds.filter((item) => item.end <= limit),
+          index,
+          record,
+        )
+      : parseScopedEndClauses(
+          clean,
+          statement.validityEnds.filter((item) => item.end <= limit),
+          generalDate,
+          index,
+          record,
+        );
+    if (!ok) return undefined;
   }
-  return result.length ? result : undefined;
+
+  return byPath.size ? [...byPath.values()] : undefined;
+}
+
+/** Resolve per-provision commencement exceptions and temporary end dates against `doc`'s paths. */
+export function scopedDates(block: Element, doc?: Element): ScopedDate[] | undefined {
+  return scopedDatesFromAnalyzed(
+    analyzeStatements(commencementStatements(block)),
+    doc ? buildSectionIndex(doc) : undefined,
+  );
+}
+
+function settledDateFromAnalyzed(
+  analyzed: readonly AnalyzedStatement[],
+  starts: readonly string[] = [],
+  ends: readonly string[] = [],
+): string | undefined {
+  if (ends.length > 0) return undefined;
+  if (analyzed.some((statement) => statement.decree || statement.validityEnds.length > 0))
+    return undefined;
+
+  let latest: string | undefined;
+  let sawCommencement = false;
+  for (const statement of analyzed) {
+    if (!statement.predicates.length) continue;
+    sawCommencement = true;
+    const dates = datesFor(statement);
+    if (dates.length < statement.predicates.length) return undefined;
+    for (const { date } of dates) {
+      if (!latest || date > latest) latest = date;
+    }
+  }
+  if (!sawCommencement) return undefined;
+
+  for (const start of starts) {
+    const valid = sourceDate.safeParse(start).data;
+    if (valid && (!latest || valid > latest)) latest = valid;
+  }
+  return latest;
+}
+
+/**
+ * Latest calendar commencement date across all real commencement statements and recorded `starts`,
+ * or `undefined` when any clause is undated, decree-deferred, or ends temporary validity.
+ */
+export function settledDate(
+  block: Element,
+  starts: readonly string[] = [],
+  ends: readonly string[] = [],
+): string | undefined {
+  return settledDateFromAnalyzed(analyzeStatements(commencementStatements(block)), starts, ends);
+}
+
+/** Pure text-level commencement analysis used by DOM wrappers and linear-time scanner checks. */
+export function analyzeCommencementParagraphs(
+  paragraphs: readonly string[],
+  starts: readonly string[] = [],
+  ends: readonly string[] = [],
+) {
+  const analyzed = analyzeStatements(paragraphs.flatMap(splitCommencementStatements));
+  return {
+    scoped: hasScopedCommencementAnalyzed(analyzed),
+    scoped_dates: scopedDatesFromAnalyzed(analyzed, undefined),
+    settled_from: settledDateFromAnalyzed(analyzed, starts, ends),
+  };
 }
 
 function preparatoryWorks(block: Element, uri: string) {
@@ -333,29 +1119,27 @@ function preparatoryWorks(block: Element, uri: string) {
 }
 
 /** Rows are keyed by the amending act's adoption label, independently of served versions. */
-export function amendmentRows(doc: Element) {
+export function amendmentRows(doc: Element): Map<string, AmendmentRow> {
   const uri = expressionUri(doc);
   const amendedBy = first(first(doc, 'meta'), 'amendedBy');
+  const index = buildSectionIndex(doc);
   const blocks = new Map(
     commencementBlocks(doc).map((block) => [
       attr(block, 'eId')?.match(/^entryIntoForce_(\d{8})$/)?.[1],
       block,
     ]),
   );
-  const rows = new Map<
-    string,
-    {
-      act: string;
-      uri: string;
-      starts: string[];
-      ends: string[];
-      note?: string | undefined;
-      block?: string | undefined;
-      scoped: boolean;
-      scoped_dates?: { path: string; date: string }[] | undefined;
-      preparatory_works: string[];
+  const blockAnalyzed = new Map<string, AnalyzedStatement[]>();
+  const analyzedFor = (label: string, block: Element | undefined) => {
+    if (!block) return;
+    let analyzed = blockAnalyzed.get(label);
+    if (!analyzed) {
+      analyzed = analyzeStatements(commencementStatements(block));
+      blockAnalyzed.set(label, analyzed);
     }
-  >();
+    return analyzed;
+  };
+  const rows = new Map<string, AmendmentRow>();
   for (const node of children(amendedBy, 'statuteReference')) {
     const ref = first(node, 'ref');
     const actUri = attr(ref, 'href');
@@ -363,6 +1147,7 @@ export function amendmentRows(doc: Element) {
     if (!id?.[1] || !id[2] || !actUri) continue;
     const label = `${id[1]}${id[2].padStart(4, '0')}`;
     const block = blocks.get(label);
+    const analyzed = analyzedFor(label, block);
     const row = rows.get(label) ?? {
       act: plain(ref) || actNumber(label),
       uri: actUri,
@@ -371,8 +1156,8 @@ export function amendmentRows(doc: Element) {
       // `inForce` can hold an empty noteEditorial ahead of the reference's own note.
       note: plain(children(node, 'noteEditorial')[0]) || undefined,
       block: block && markdown(block, uri),
-      scoped: Boolean(block && hasScopedCommencement(block)),
-      scoped_dates: block && scopedDates(block),
+      scoped: Boolean(analyzed && hasScopedCommencementAnalyzed(analyzed)),
+      scoped_dates: analyzed && scopedDatesFromAnalyzed(analyzed, index),
       preparatory_works: block ? preparatoryWorks(block, uri) : [],
     };
     for (const [tag, dates] of [
@@ -390,16 +1175,23 @@ export function amendmentRows(doc: Element) {
     if (!label || rows.has(label)) continue;
     const act = actNumber(label);
     const [number, year] = act.split('/');
+    const analyzed = analyzedFor(label, block) ?? [];
     rows.set(label, {
       act,
       uri: `/akn/fi/act/statute/${year}/${number}`,
       starts: [],
       ends: [],
       block: markdown(block, uri),
-      scoped: hasScopedCommencement(block),
-      scoped_dates: scopedDates(block),
+      scoped: hasScopedCommencementAnalyzed(analyzed),
+      scoped_dates: scopedDatesFromAnalyzed(analyzed, index),
       preparatory_works: preparatoryWorks(block, uri),
     });
+  }
+  for (const [label, row] of rows) {
+    const analyzed = blockAnalyzed.get(label);
+    if (analyzed) {
+      row.settled_from = settledDateFromAnalyzed(analyzed, row.starts, row.ends);
+    }
   }
   return rows;
 }
