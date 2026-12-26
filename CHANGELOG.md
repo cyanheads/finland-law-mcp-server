@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.1](changelog/0.6.x/0.6.1.md) — 2026-12-26
+
+Adds decision outlines/slicing, proposal section-rationale lookup, auto-chapters outlines for large statutes, curated short-name aliases, and XML-page title hydration; tightens effective-date reconstruction, commencement parsing, citation grammar, and Unicode handling.
+
 ## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-25 · ⚠️ Breaking
 
 Adds statute annexes, chapters-only outlines (making chapters[].sections optional), editorial notes, search ordering and issue-date filtering, and finlex.fi page URLs; improves citation parsing, XML table/footnote rendering, and effective-date reconstruction.
