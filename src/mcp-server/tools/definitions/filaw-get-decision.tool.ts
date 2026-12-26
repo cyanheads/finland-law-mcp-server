@@ -3,14 +3,22 @@
  * @module mcp-server/tools/definitions/filaw-get-decision.tool
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import type { Element } from '@xmldom/xmldom';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import type { Element, Node } from '@xmldom/xmldom';
 import {
+  containsDecisionReference,
   decisionCitationNotice,
+  extractPreAddressStatute,
+  isActWord,
+  isDecisionCitation,
+  isProposalCitation,
+  isTreatyOrEuPrefix,
   parseDecisionCitation,
-  parseNumberYear,
+  parseParenthesizedStatute,
+  parsePrefixedStatute,
   parseProvisionList,
   parseStatuteCitation,
+  parseStatuteNumber,
 } from '../../../services/finlex/citation-grammar.js';
 import { getDocument } from '../../../services/finlex/client.js';
 import {
@@ -31,24 +39,28 @@ import {
   decisionType,
   decisionTypes,
   inputLanguage,
+  knownShortNameTitles,
   knownStatuteNumber,
   type Language,
+  modernStatuteStartYear,
   statuteSlugs,
 } from '../../../services/finlex/vocabulary.js';
 import {
   attr,
   children,
   desc,
+  expressionUri,
   first,
   markdown,
   plain,
   sourceLink,
 } from '../../../services/finlex/xml.js';
-import { blankAsUndefined, blankStringArray } from './input-helpers.js';
+import { blankAsUndefined, blankBoolean, blankStringArray } from './input-helpers.js';
 import { readBatch } from './read-batch.js';
 import { citationProvisionInput } from './statute-schemas.js';
 
-const parts = ['introduction', 'background', 'arguments', 'motivation', 'decision'] as const;
+const sectionNames = ['introduction', 'background', 'arguments', 'motivation', 'decision'] as const;
+const counterpartProbeTimeoutMs = 3_000;
 const decisionSelectorString = z
   .string()
   .trim()
@@ -111,6 +123,78 @@ function eligibleDecisionDate(asof: string | undefined, statuteYear: string) {
   return asof && statuteYear <= asof.slice(0, 4) ? asof : undefined;
 }
 
+/** Split a paragraph on descendant `<br/>` elements at any nesting depth. */
+function paragraphLines(p: Element): string[] {
+  const lines: string[] = [];
+  let buffer = '';
+  const flush = () => {
+    const line = buffer.replace(/[\t\r\n ]+/gu, ' ').trim();
+    if (line) lines.push(line);
+    buffer = '';
+  };
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3 || child.nodeType === 4) {
+        buffer += child.nodeValue ?? '';
+      } else if (child.nodeType === 1) {
+        if ((child as Element).localName === 'br') flush();
+        else walk(child);
+      }
+    }
+  };
+  walk(p);
+  flush();
+  return lines;
+}
+
+const nonFinlexStatutePrefix =
+  /(?:^|[\s(])(?:åfs|sfs|euvl|eyvl)(?=$|[\s)])|^(?:nr\.?|n:o|no\.?|nro\.?|dnro\.?|dnr\.?|diaarinumero|diarienummer)$/iu;
+
+function isUnambiguousStatuteId(id: { year: string; number: string }): boolean {
+  return id.number.includes('-') || Number(id.year) >= modernStatuteStartYear;
+}
+
+/** Resolve a statute identity locally without upstream requests when unambiguous. */
+function resolveLocalHeadnoteStatute(
+  statute: string,
+  hasProvisions: boolean,
+): { year: string; number: string } | undefined {
+  const known = knownStatuteNumber(statute);
+  if (known) return parseStatuteNumber(known);
+  const direct = parseStatuteNumber(statute);
+  if (direct && isUnambiguousStatuteId(direct)) return direct;
+  const paren = parseParenthesizedStatute(statute);
+  if (paren && isUnambiguousStatuteId(paren)) {
+    const canonical = `${paren.number}/${paren.year}`;
+    const knownTitle = knownStatuteNumber(paren.title);
+    if (knownTitle && knownTitle !== canonical) return undefined;
+    return { year: paren.year, number: paren.number };
+  }
+  const prefixed = parsePrefixedStatute(statute);
+  if (prefixed && isUnambiguousStatuteId(prefixed)) {
+    const canonical = `${prefixed.number}/${prefixed.year}`;
+    const knownTitle = knownStatuteNumber(prefixed.title);
+    if (knownTitle && knownTitle !== canonical) return undefined;
+    if (
+      containsDecisionReference(prefixed.title) ||
+      isProposalCitation(prefixed.title) ||
+      isTreatyOrEuPrefix(prefixed.title) ||
+      nonFinlexStatutePrefix.test(prefixed.title)
+    ) {
+      return undefined;
+    }
+    if (
+      hasProvisions ||
+      isActWord(prefixed.title) ||
+      knownTitle === canonical ||
+      knownShortNameTitles(prefixed.title)
+    ) {
+      return { year: prefixed.year, number: prefixed.number };
+    }
+  }
+  return undefined;
+}
+
 function citations(intro: Element | undefined, uri: string, language: Language, date?: string) {
   const items = new Map<string, z.infer<typeof citationSchema>>();
   const asof =
@@ -129,13 +213,13 @@ function citations(intro: Element | undefined, uri: string, language: Language, 
       const target = url.split('#')[0] ?? '';
       const path = documentPath(target) ?? documentPath(`${target}/${language}@`);
       const [, , , family, collection, year, number] = path?.split('/') ?? [];
+      if (family !== 'act') continue;
       const row: z.infer<typeof citationSchema> = { text: label, url };
       const eligibleDate = year && eligibleDecisionDate(asof, year);
       if (
         eligibleDate &&
         provisions &&
         cited?.collection !== 'as_enacted' &&
-        family === 'act' &&
         collection === statuteSlugs.consolidated &&
         year &&
         number
@@ -150,44 +234,164 @@ function citations(intro: Element | undefined, uri: string, language: Language, 
       }
       items.set(label, row);
     }
-    // Finlex also publishes unlinked citations in standalone headnote paragraphs.
-    if (items.has(text) || /[.!?](?:\s|$)/u.test(text.replace(/\b(?:mom|kap)\./giu, ''))) continue;
-    const citation = parseStatuteCitation(text);
-    if (!citation?.provisions && !text.includes('§')) continue;
-    const row: z.infer<typeof citationSchema> = { text };
-    if (citation?.provisions) {
-      const known = knownStatuteNumber(citation.statute);
-      const id = parseNumberYear(known ?? citation.statute);
-      // A bare legacy number can denote multiple distinct instruments.
-      if (id && (known || id.number.includes('-'))) {
-        const slug = statuteSlugs[citation.collection];
-        const suffix = citation.collection === 'consolidated' ? 'latest' : '';
+    // Finlex also publishes unlinked citations in standalone headnote paragraphs (sometimes split by <br/>).
+    for (const line of paragraphLines(p)) {
+      if (items.has(line) || /[.!?](?:\s|$)/u.test(line.replace(/\b(?:mom|kap|ang)\./giu, ''))) {
+        continue;
+      }
+      if (
+        !line.includes('§') &&
+        (isDecisionCitation(line) || containsDecisionReference(line) || isProposalCitation(line))
+      ) {
+        continue;
+      }
+      const citation = parseStatuteCitation(line);
+      const fallback = !citation && line.includes('§') ? extractPreAddressStatute(line) : undefined;
+      const selector = citation?.statute ?? fallback?.statute;
+      const collection = citation?.collection ?? fallback?.collection ?? 'consolidated';
+      const localId = selector
+        ? resolveLocalHeadnoteStatute(selector, Boolean(citation?.provisions))
+        : undefined;
+      if (!citation?.provisions && !line.includes('§') && !localId) continue;
+      const row: z.infer<typeof citationSchema> = { text: line };
+      if (localId) {
+        const slug = statuteSlugs[collection];
+        const suffix = collection === 'consolidated' ? 'latest' : '';
         row.url = sourceLink(
-          `/akn/fi/act/${slug}/${id.year}/${id.number}/${language}@${suffix}`,
+          `/akn/fi/act/${slug}/${localId.year}/${localId.number}/${language}@${suffix}`,
           uri,
         );
-        const eligibleDate = eligibleDecisionDate(asof, id.year);
-        if (eligibleDate && citation.collection === 'consolidated') {
+        const eligibleDate = eligibleDecisionDate(asof, localId.year);
+        if (eligibleDate && citation?.provisions && collection === 'consolidated') {
           row.provision_input = {
-            statute: `${id.number}/${id.year}`,
-            collection: citation.collection,
+            statute: `${localId.number}/${localId.year}`,
+            collection,
             language,
             asof: eligibleDate,
             provisions: citation.provisions,
           };
         }
       }
+      items.set(line, row);
     }
-    items.set(text, row);
   }
   return [...items.values()];
 }
 
-/** Return the full published decision body or only the selected sections. */
+const decisionHeadingSchema = z
+  .object({
+    selector: z.string().describe('Unique heading selector within this decision expression.'),
+    heading: z.string().describe('Published heading in document order.'),
+    level: z.number().int().positive().describe('One-based nesting depth within its body block.'),
+    section: z.string().describe('Enclosing judgmentBody block name.'),
+    characters: z
+      .number()
+      .describe(
+        'Unicode code points of text in the containing part, including subordinate headings.',
+      ),
+  })
+  .describe('One heading selectable as a part.');
+
+const sectionSizeSchema = z
+  .object({
+    name: z.string().describe('Published body block name.'),
+    characters: z.number().describe('Unicode code points of text in this body block.'),
+  })
+  .describe('Published body block and its Unicode character count.');
+
+const partCandidatesSchema = z
+  .object({
+    part: z.string().describe('Ambiguous requested part heading.'),
+    candidates: z
+      .array(decisionHeadingSchema)
+      .describe('Matching headings. Pass a candidate selector in parts.'),
+  })
+  .describe('Disambiguation candidates for an ambiguous part heading.');
+
+interface ExtractedDecisionHeading {
+  characters: number;
+  container: Element;
+  heading: string;
+  level: number;
+  section: string;
+  selector: string;
+}
+
+function decisionHeadings(body: Element | undefined): ExtractedDecisionHeading[] {
+  const topBlocks = new Set(children(body));
+  const nodes = desc(body, 'heading');
+  const containers = new Set(nodes.map((node) => node.parentElement));
+  return nodes.flatMap((heading, i) => {
+    const container = heading.parentElement;
+    if (!container || container === body) return [];
+    let level = 1;
+    let section = topBlocks.has(container) ? (container.localName ?? container.tagName) : '';
+    for (
+      let parent = container.parentElement;
+      parent && parent !== body;
+      parent = parent.parentElement
+    ) {
+      if (topBlocks.has(parent)) {
+        section = parent.localName ?? parent.tagName;
+        break;
+      }
+      if (containers.has(parent)) level++;
+    }
+    if (!section) return [];
+    return [
+      {
+        container,
+        selector: `heading-${i + 1}`,
+        heading: plain(heading),
+        level,
+        section,
+        characters: [...plain(container)].length,
+      },
+    ];
+  });
+}
+
+function hasBodyContent(body: Element | undefined, uri: string): boolean {
+  return children(body).some(
+    (node) =>
+      (node.localName ?? node.tagName) !== 'introduction' &&
+      (plain(node).length > 0 || markdown(node, uri).trim().length > 0),
+  );
+}
+
+function counterpartExpression(path: string, language: Language) {
+  const otherLanguage: Language = language === 'swe' ? 'fin' : 'swe';
+  return {
+    otherLanguage,
+    path: `${path.slice(0, -(language.length + 1))}${otherLanguage}@`,
+  };
+}
+
+async function probeCounterpartHasBody(path: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const root = await getDocument(path, signal, {
+      retries: 0,
+      attemptTimeoutMs: counterpartProbeTimeoutMs,
+    });
+    if (!root) return false;
+    return hasBodyContent(first(root, 'judgmentBody'), expressionUri(root));
+  } catch (error) {
+    if (
+      signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError') ||
+      (error instanceof McpError && error.code === JsonRpcErrorCode.RequestCancelled)
+    ) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+/** Return the full published decision body, an outline, or selected sections/parts. */
 export const getDecisionTool = tool('filaw_get_decision', {
   title: 'Read Finnish Court Decisions',
   description:
-    'Read up to ten KKO, KHO, TT or MAO decisions by Finlex URI, court citation, ECLI, or collection and number. A URI selects its own expression language. Omit sections for the full published body. Early KKO records may contain a short summary only.',
+    'Read up to ten KKO, KHO, TT or MAO decisions by Finlex URI, court citation, ECLI, or collection and number. A URI selects its own expression language. Set outline to inspect headings and section sizes, pass sections for body blocks, or pass parts for specific headings on a single decision. Omit all three for the full published body. Early KKO records may contain a short summary only.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     decisions: z
@@ -197,8 +401,14 @@ export const getDecisionTool = tool('filaw_get_decision', {
         'Processes the first ten decision selectors in request order and returns the rest in deferred.',
       ),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe).'),
-    sections: blankStringArray(z.array(z.enum(parts)).min(1).optional()).describe(
+    sections: blankStringArray(z.array(z.enum(sectionNames)).min(1).optional()).describe(
       'Selected published sections. Omit to include every body block.',
+    ),
+    outline: blankBoolean(z.boolean().optional()).describe(
+      'Return headings and section sizes without body text. Omit or set false to read text.',
+    ),
+    parts: blankStringArray(z.array(z.string().trim().min(1)).min(1).optional()).describe(
+      'Heading selectors (such as heading-1) or exact headings from an outline. Single decision only.',
     ),
   }),
   output: z.object({
@@ -249,22 +459,48 @@ export const getDecisionTool = tool('filaw_get_decision', {
                     z
                       .object({
                         name: z.string().describe('Published body block name.'),
-                        text: z.string().describe('Published section text in Markdown.'),
+                        selector: z
+                          .string()
+                          .optional()
+                          .describe('Heading selector when returned via parts selection.'),
+                        heading: z
+                          .string()
+                          .optional()
+                          .describe('Published heading when returned via parts selection.'),
+                        text: z.string().describe('Published section or part text in Markdown.'),
                       })
-                      .describe('One decision body block.'),
+                      .describe('One decision body block or selected part.'),
                   )
-                  .describe('Selected blocks in source order.'),
+                  .describe('Selected blocks or parts in source order.'),
                 missing_sections: z
                   .array(z.string())
                   .describe('Requested section names absent from this expression.'),
+                headings: z
+                  .array(decisionHeadingSchema)
+                  .optional()
+                  .describe('Selectable headings in document order when outline is true.'),
+                section_sizes: z
+                  .array(sectionSizeSchema)
+                  .optional()
+                  .describe('Direct judgmentBody block sizes when outline is true.'),
+                missing_parts: z
+                  .array(z.string())
+                  .optional()
+                  .describe('Requested part selectors or headings absent from this expression.'),
+                part_candidates: z
+                  .array(partCandidatesSchema)
+                  .optional()
+                  .describe(
+                    'Requested part headings that matched multiple headings in this expression.',
+                  ),
                 notice: z
                   .string()
                   .optional()
                   .describe(
-                    'Coverage limitation for a historical decision or a difference between the citation and published decision number or date.',
+                    'Coverage limitation for a historical, headnote-only, or bodyless decision (no decision text), or a difference between the citation and published decision number or date.',
                   ),
               })
-              .describe('Published decision and its selected sections.'),
+              .describe('Published decision and its selected sections, parts, or outline.'),
           ])
           .describe('Outcome of one decision selector.'),
       )
@@ -299,8 +535,28 @@ export const getDecisionTool = tool('filaw_get_decision', {
       recovery: 'Open the original decision directly in Finlex.',
       thrownBy: 'service',
     },
+    {
+      reason: 'parts_requires_single_decision',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'parts was supplied with more than one decision selector.',
+      recovery: 'Pass a single decision selector when using parts, or omit parts for batch reads.',
+    },
+    {
+      reason: 'conflicting_decision_selectors',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'More than one of outline: true, parts, and sections was supplied.',
+      recovery: 'Use at most one of outline, parts, or sections per call.',
+    },
   ],
-  async handler({ decisions, language, sections }, ctx) {
+  async handler({ decisions, language, sections, outline, parts: requestedParts }, ctx) {
+    const wantOutline = outline === true;
+    const selectorCount =
+      Number(wantOutline) + Number(requestedParts !== undefined) + Number(sections !== undefined);
+    if (selectorCount > 1) throw ctx.fail('conflicting_decision_selectors');
+    if (requestedParts !== undefined && decisions.length > 1) {
+      throw ctx.fail('parts_requires_single_decision');
+    }
+
     const { selected, continuation } = readBatch(decisions, 10);
     const prepared = selected.map((selector) => {
       if (typeof selector === 'string') {
@@ -349,20 +605,41 @@ export const getDecisionTool = tool('filaw_get_decision', {
       pending.set(key, promise);
       return promise;
     };
-    const results = await Promise.all(
+
+    type CounterpartProbe = {
+      key: string;
+      path: string;
+      language: Language;
+      otherLanguage: Language;
+      hasHeadnote: boolean;
+    };
+
+    const primaryResults = await Promise.all(
       prepared.map(async (item) => {
         const { selector } = item;
         const miss = (stage: 'parse' | 'lookup') => ({
-          status: 'not_found' as const,
-          found: false as const,
-          selector,
-          stage,
-          guidance:
-            stage === 'parse'
-              ? 'Supply a published decision number, a numeric Finnish ECLI, or an exact Finlex decision URI.'
-              : 'Use filaw_search_decisions with the court, type, and year, or try the other language.',
+          result: {
+            status: 'not_found' as const,
+            found: false as const,
+            selector,
+            stage,
+            guidance:
+              stage === 'parse'
+                ? 'Supply a published decision number, a numeric Finnish ECLI, or an exact Finlex decision URI.'
+                : 'Use filaw_search_decisions with the court, type, and year, or try the other language.',
+          },
+          counterpartProbe: undefined as CounterpartProbe | undefined,
         });
-        if (item.reason) return { ...miss('parse'), reason: item.reason, guidance: item.guidance };
+        if (item.reason) {
+          return {
+            result: {
+              ...miss('parse').result,
+              reason: item.reason,
+              guidance: item.guidance,
+            },
+            counterpartProbe: undefined as CounterpartProbe | undefined,
+          };
+        }
         if (!item.path) return miss('parse');
         const root = await fetchDocument(item.path);
         if (!root) return miss('lookup');
@@ -371,10 +648,16 @@ export const getDecisionTool = tool('filaw_get_decision', {
           return miss('lookup');
         const body = first(root, 'judgmentBody'),
           intro = first(body, 'introduction');
-        const published = children(body).map((node) => ({
+        const bodyBlocks = children(body);
+        const published = bodyBlocks.map((node) => ({
           name: node.localName ?? node.tagName,
           text: markdown(node, summary.uri),
         }));
+        const headnote = intro ? markdown(intro, summary.uri) : undefined;
+        const hasHeadnote = Boolean(headnote && headnote.trim().length > 0);
+        const hasBody = published.some(
+          (row) => row.name !== 'introduction' && row.text.trim().length > 0,
+        );
         const requested: ReadonlySet<string> | undefined = sections && new Set(sections);
         const limited =
           item.court === 'KKO' &&
@@ -393,21 +676,148 @@ export const getDecisionTool = tool('filaw_get_decision', {
             ? ['Finlex publishes a heading or short summary for this historical record.']
             : []),
         ];
-        return {
+        const introOnlyWithHeadnote =
+          requested !== undefined &&
+          requested.size === 1 &&
+          requested.has('introduction') &&
+          hasHeadnote;
+        const shouldProbeBody =
+          !hasBody && item.type !== 'summary_archive' && !limited && !introOnlyWithHeadnote;
+        let counterpartProbe: CounterpartProbe | undefined;
+        if (shouldProbeBody) {
+          const other = counterpartExpression(item.path, item.language);
+          counterpartProbe = {
+            key: expressionKey(other.path),
+            path: other.path,
+            language: item.language,
+            otherLanguage: other.otherLanguage,
+            hasHeadnote,
+          };
+        }
+
+        const baseFound = {
           ...summary,
           status: 'found' as const,
           selector,
           collection: item.type,
-          headnote: intro ? markdown(intro, summary.uri) : undefined,
+          headnote,
           cited_provisions: citations(intro, summary.uri, item.language, summary.date),
-          sections: published.filter((row) => !requested || requested.has(row.name)),
-          missing_sections: (sections ?? []).filter(
-            (name) => !published.some((row) => row.name === name),
-          ),
           notice: notices.length > 0 ? notices.join(' ') : undefined,
+        };
+
+        if (wantOutline) {
+          const extracted = decisionHeadings(body);
+          return {
+            result: {
+              ...baseFound,
+              sections: [] as {
+                name: string;
+                selector?: string;
+                heading?: string;
+                text: string;
+              }[],
+              missing_sections: [] as string[],
+              headings: extracted.map(({ container: _, ...meta }) => meta),
+              section_sizes: bodyBlocks.map((node) => ({
+                name: node.localName ?? node.tagName,
+                characters: [...plain(node)].length,
+              })),
+            },
+            counterpartProbe,
+          };
+        }
+
+        if (requestedParts !== undefined) {
+          const extracted = decisionHeadings(body);
+          const matchedSelectors = new Set<string>();
+          const missingParts: string[] = [];
+          const seenMissing = new Set<string>();
+          const partCandidates: z.infer<typeof partCandidatesSchema>[] = [];
+          const seenAmbiguous = new Set<string>();
+          for (const rawPart of requestedParts) {
+            const normalized = rawPart.normalize('NFC');
+            const matches = extracted.filter(
+              (h) => h.selector === normalized || h.heading.normalize('NFC') === normalized,
+            );
+            if (matches.length === 1 && matches[0]) {
+              matchedSelectors.add(matches[0].selector);
+            } else if (matches.length > 1) {
+              if (!seenAmbiguous.has(rawPart)) {
+                seenAmbiguous.add(rawPart);
+                partCandidates.push({
+                  part: rawPart,
+                  candidates: matches.map(({ container: _, ...meta }) => meta),
+                });
+              }
+            } else if (!seenMissing.has(rawPart)) {
+              seenMissing.add(rawPart);
+              missingParts.push(rawPart);
+            }
+          }
+          return {
+            result: {
+              ...baseFound,
+              sections: extracted
+                .filter((h) => matchedSelectors.has(h.selector))
+                .map((h) => ({
+                  name: h.section,
+                  selector: h.selector,
+                  heading: h.heading,
+                  text: markdown(h.container, summary.uri),
+                })),
+              missing_sections: [] as string[],
+              ...(missingParts.length > 0 && { missing_parts: missingParts }),
+              ...(partCandidates.length > 0 && { part_candidates: partCandidates }),
+            },
+            counterpartProbe,
+          };
+        }
+
+        return {
+          result: {
+            ...baseFound,
+            sections: published.filter((row) => !requested || requested.has(row.name)),
+            missing_sections: (sections ?? []).filter(
+              (name) => !published.some((row) => row.name === name),
+            ),
+          },
+          counterpartProbe,
         };
       }),
     );
+
+    // Run optional counterpart-language probes only after all primary reads settle.
+    const uniqueProbes = new Map<string, string>();
+    for (const entry of primaryResults) {
+      if (entry.counterpartProbe && !uniqueProbes.has(entry.counterpartProbe.key)) {
+        uniqueProbes.set(entry.counterpartProbe.key, entry.counterpartProbe.path);
+      }
+    }
+    const probeResults = new Map<string, boolean>();
+    if (uniqueProbes.size > 0) {
+      const settled = await Promise.all(
+        [...uniqueProbes.entries()].map(
+          async ([key, path]) => [key, await probeCounterpartHasBody(path, ctx.signal)] as const,
+        ),
+      );
+      for (const [key, hasCounterpartBody] of settled) probeResults.set(key, hasCounterpartBody);
+    }
+
+    const results = primaryResults.map(({ result, counterpartProbe }) => {
+      if (!counterpartProbe || result.status !== 'found') return result;
+      const languageName = counterpartProbe.language === 'swe' ? 'Swedish' : 'Finnish';
+      const baseNotice = counterpartProbe.hasHeadnote
+        ? `Finlex publishes only the headnote in ${languageName}.`
+        : `Finlex publishes no decision text in ${languageName}.`;
+      const bodyNotice = probeResults.get(counterpartProbe.key)
+        ? `${baseNotice} Read language ${counterpartProbe.otherLanguage} for the decision text.`
+        : baseNotice;
+      return {
+        ...result,
+        notice: result.notice ? `${result.notice} ${bodyNotice}` : bodyNotice,
+      };
+    });
+
     return { source: credit, decisions: results, ...continuation };
   },
 });

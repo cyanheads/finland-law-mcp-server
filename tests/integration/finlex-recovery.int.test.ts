@@ -193,7 +193,9 @@ it('keeps valid decisions beside an unsupported selector and defers the excess',
   const uri = `${courtRoot}/2024/12/fin@`;
   http.route({
     match: /\/2024\/12\/fin@$/,
-    respond: new Response(expression(uri, '<judgmentBody/>')),
+    respond: new Response(
+      expression(uri, '<judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>'),
+    ),
   });
   const unsupported = { court: 'KKO', type: 'summary_archive', year: 2024, number: '12' } as const;
   const result = await runToolContract(getDecisionTool, {

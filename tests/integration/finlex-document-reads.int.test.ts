@@ -9,7 +9,11 @@ import { validateDefinitions } from '@cyanheads/mcp-ts-core/linter';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
-import { getGovernmentProposalTool } from '@/mcp-server/tools/definitions/filaw-get-government-proposal.tool.js';
+import {
+  getGovernmentProposalTool,
+  parseProposalChapterMarker,
+  parseProposalSectionMarker,
+} from '@/mcp-server/tools/definitions/filaw-get-government-proposal.tool.js';
 import { searchDecisionsTool } from '@/mcp-server/tools/definitions/filaw-search-decisions.tool.js';
 import {
   base,
@@ -20,6 +24,7 @@ import {
   proposalRoot,
   stubFinlex,
 } from './document-fixtures.js';
+import { expectLinearScan } from './scan-timing.js';
 
 let http: ReturnType<typeof stubFinlex>;
 beforeEach(() => {
@@ -36,7 +41,7 @@ describe('Decision reads', () => {
       respond: new Response(
         expression(
           uri,
-          `<judgmentBody><introduction><p><ref href="${future}/fin@latest">TSL 41 a § 1 mom 1 kohta</ref></p><p>TSL 7 luku 3 §</p><p><ref href="/akn/fi/act/statute-consolidated/1996/88">5 luku 1 ja 2 §</ref></p><p>RL 21 luku 1 §</p></introduction></judgmentBody>`,
+          `<judgmentBody><introduction><p><ref href="${future}/fin@latest">TSL 41 a § 1 mom 1 kohta</ref></p><p>TSL 7 luku 3 §</p><p><ref href="/akn/fi/act/statute-consolidated/1996/88">5 luku 1 ja 2 §</ref></p><p>RL 21 luku 1 §</p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
           { work: '<FRBRdate name="dateIssued" date="1996-02-07"/>' },
         ),
       ),
@@ -85,7 +90,7 @@ describe('Decision reads', () => {
       respond: new Response(
         expression(
           uri,
-          `<judgmentBody><introduction>${texts.map((text) => `<p>${text}</p>`).join('')}</introduction></judgmentBody>`,
+          `<judgmentBody><introduction>${texts.map((text) => `<p>${text}</p>`).join('')}</introduction><decision><p>Avgörande.</p></decision></judgmentBody>`,
           { work: '<FRBRdate name="dateIssued" date="2024-02-13"/>' },
         ),
       ),
@@ -125,7 +130,12 @@ describe('Decision reads', () => {
       http.route({
         match: base + uri,
         respond: () =>
-          new Response(expression(uri, `<header><docNumber>${number}</docNumber></header>`)),
+          new Response(
+            expression(
+              uri,
+              `<header><docNumber>${number}</docNumber></header><judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>`,
+            ),
+          ),
       });
     }
     const read = async (decisions: string[]) => {
@@ -157,7 +167,7 @@ describe('Decision reads', () => {
       respond: new Response(
         expression(
           uri,
-          `<judgmentBody><introduction><p><b>${text}</b></p><p>UK 10 §</p><p><ref href="${linked}">7 luku 3 §</ref></p></introduction></judgmentBody>`,
+          `<judgmentBody><introduction><p><b>${text}</b></p><p>UK 10 §</p><p><ref href="${linked}">7 luku 3 §</ref></p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
           { work: '<FRBRdate name="dateIssued" date="2025-01-08"/>' },
         ),
       ),
@@ -209,7 +219,7 @@ describe('Decision reads', () => {
         respond: new Response(
           expression(
             uri,
-            '<judgmentBody><introduction><p>PL 21 § 1 momentti</p><p>SK 731/1999 22 §</p></introduction></judgmentBody>',
+            '<judgmentBody><introduction><p>PL 21 § 1 momentti</p><p>SK 731/1999 22 §</p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>',
             { work },
           ),
         ),
@@ -227,10 +237,452 @@ describe('Decision reads', () => {
       expect(http.calls).toHaveLength(1);
     },
   );
+
+  it('splits nested <br/> headnotes, resolves modern printed statute numbers locally, and excludes decision/proposal refs (#97, #101)', async () => {
+    const kho202429 = '/akn/fi/doc/supreme-administrative-court-precedent/2024/29/fin@';
+    const kko20195 = `${courtRoot}/2019/5/fin@`;
+    const kho202422 = '/akn/fi/doc/supreme-administrative-court-precedent/2024/22/fin@';
+    const kko202513 = `${courtRoot}/2025/13/fin@`;
+    const extras = `${courtRoot}/2024/9701/fin@`;
+    const sweHeadnote = `${courtRoot}/2024/9702/swe@`;
+
+    http.route(
+      {
+        match: base + kho202429,
+        respond: new Response(
+          expression(
+            kho202429,
+            `<judgmentBody><introduction>
+              <p><b>Metsästyslaki 9 §, 37 § 3 momentti, 41 § 1 momentti</b></p>
+              <p><b>Luonnonsuojelulaki (1096/1996) 65 § ja 66 § 1 momentti</b></p>
+              <p><b>Luontotyyppien sekä luonnonvaraisen eläimistön ja kasviston suojelusta annettu neuvoston direktiivi 92/43/ETY (luontodirektiivi) 6 artikla 3 kohta</b></p>
+              <p><b>Unionin tuomioistuimen tuomio asiassa C-441/17, Euroopan komissio v. Puola, ECLI:EU:C:2018:255</b></p>
+              <p><b>Ks. KHO 2020:31</b></p>
+            </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2024-03-15"/>' },
+          ),
+        ),
+      },
+      {
+        match: base + kko20195,
+        respond: new Response(
+          expression(
+            kko20195,
+            `<judgmentBody><introduction>
+              <p>Käräjäoikeus oli hyväksynyt liian myöhään tehdyn tyytymättömyyden ilmoituksen.</p>
+              <p>OK 25 luku 1 §<br/>OK 25 luku 9 §<br/>OK 31 luku 16 §</p>
+            </introduction></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2019-01-25"/>' },
+          ),
+        ),
+      },
+      {
+        match: base + kho202422,
+        respond: new Response(
+          expression(
+            kho202422,
+            `<judgmentBody><introduction>
+              <p><b>Perustuslaki 21 §<br/> Hallintolaki 46 § 1 ja 3 momentti ja 49 § 2 ja 3 momentti</b></p>
+              <p><b>Ks. KHO 2021:122 ja KHO 6.10.2015/2866</b></p>
+            </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2024-02-26"/>' },
+          ),
+        ),
+      },
+      {
+        match: base + kko202513,
+        respond: new Response(
+          expression(
+            kko202513,
+            `<judgmentBody><introduction>
+              <p>Korkein oikeus katsoi, että yhtiöjärjestysmääräys oli osakeyhtiölain 3 luvun 6 §:n vastainen. Ks. <ref href="/akn/fi/judgment/supreme-court-precedent/2005/122">KKO:2005:122</ref> ja <ref href="/akn/fi/doc/government-proposal/2005/109">HE 109/2005 vp</ref>.</p>
+              <p>OYL 3 luku 6 §</p>
+            </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2025-01-23"/>' },
+          ),
+        ),
+      },
+      {
+        match: base + extras,
+        respond: new Response(
+          expression(
+            extras,
+            `<judgmentBody><introduction>
+              <p>Luonnonsuojelulaki (SSK 1096/1996) 65 §<br/>Laki porovahinkojen korvaamisesta (porovahinkolaki, 987/2011) 1 §<br/>Työsopimuslaki (26.1.2001/55) 7 luku 3 §<br/>Luonnonsuojelulaki (1096/1996) 1–3 §</p>
+              <p>KHO 2020:167</p>
+              <p>Se och jämför HFD 2023:62</p>
+              <p>Metsästyslaki 13 § (653/2000)</p>
+              <p>IsyysL 42 § 2 mom 2 kohta (11/2015)</p>
+              <p>Euroopan ihmisoikeussopimus (SopS 19/1990) 6 §</p>
+              <p>Sopimus (FördrS 77/1968) 1 §</p>
+              <p>Neuvoston asetus (44/2001) 5 §</p>
+              <p>Rikoslaki (39/1889) 1 §</p>
+              <p>Tuleva laki (50/2030) 1 §</p>
+              <p>SK 1096/1996 65 §</p>
+            </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2024-05-01"/>' },
+          ),
+        ),
+      },
+      {
+        match: base + sweHeadnote,
+        respond: new Response(
+          expression(
+            sweHeadnote,
+            `<judgmentBody><introduction>
+              <p>SL 21 kap. 1 §<br/>RB 17 kap. 14 §<br/>GL 6 §<br/>ABL 3 kap. 6 §<br/>ArbetsavtalsL 7 kap. 3 §</p>
+              <p>Se och jämför HFD 2023:62</p>
+            </introduction><decision><p>Avgörande.</p></decision></judgmentBody>`,
+            { work: '<FRBRdate name="dateIssued" date="2024-06-01"/>' },
+          ),
+        ),
+      },
+    );
+
+    const run = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2024:29', 'KKO:2019:5', 'KHO:2024:22', 'KKO:2025:13', 'KKO:2024:9701'],
+      sections: ['introduction'],
+    });
+    expectTextParity(run);
+    const parsed = getDecisionTool.output.parse(run.structuredContent).decisions;
+
+    // 1. KHO:2024:29: Luonnonsuojelulaki (1096/1996) gets url + provision_input; Metsästyslaki text only; EU/KHO excluded.
+    expect(parsed[0]?.status === 'found' && parsed[0].cited_provisions).toEqual([
+      { text: 'Metsästyslaki 9 §, 37 § 3 momentti, 41 § 1 momentti' },
+      {
+        text: 'Luonnonsuojelulaki (1096/1996) 65 § ja 66 § 1 momentti',
+        url: `${base}/akn/fi/act/statute-consolidated/1996/1096/fin@latest`,
+        provision_input: {
+          statute: '1096/1996',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-03-15',
+          provisions: [{ section: '65' }, { section: '66', subsection: 1 }],
+        },
+      },
+    ]);
+
+    // 2. KKO:2019:5: three separate OK rows on <br/>.
+    expect(parsed[1]?.status === 'found' && parsed[1].cited_provisions).toEqual([
+      {
+        text: 'OK 25 luku 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1734/4-000/fin@latest`,
+        provision_input: {
+          statute: '4-000/1734',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2019-01-25',
+          provisions: [{ chapter: '25', section: '1' }],
+        },
+      },
+      {
+        text: 'OK 25 luku 9 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1734/4-000/fin@latest`,
+        provision_input: {
+          statute: '4-000/1734',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2019-01-25',
+          provisions: [{ chapter: '25', section: '9' }],
+        },
+      },
+      {
+        text: 'OK 31 luku 16 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1734/4-000/fin@latest`,
+        provision_input: {
+          statute: '4-000/1734',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2019-01-25',
+          provisions: [{ chapter: '31', section: '16' }],
+        },
+      },
+    ]);
+
+    // 3. KHO:2024:22: <br/> nested inside <b> splits into two rows; Perustuslaki resolved, Hallintolaki text-only.
+    expect(parsed[2]?.status === 'found' && parsed[2].cited_provisions).toEqual([
+      {
+        text: 'Perustuslaki 21 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1999/731/fin@latest`,
+        provision_input: {
+          statute: '731/1999',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-02-26',
+          provisions: [{ section: '21' }],
+        },
+      },
+      { text: 'Hallintolaki 46 § 1 ja 3 momentti ja 49 § 2 ja 3 momentti' },
+    ]);
+
+    // 4. KKO:2025:13: KKO:2005:122 and HE 109/2005 vp refs excluded from cited_provisions, preserved in headnote.
+    expect(parsed[3]?.status === 'found' && parsed[3].cited_provisions).toEqual([
+      {
+        text: 'OYL 3 luku 6 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2006/624/fin@latest`,
+        provision_input: {
+          statute: '624/2006',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2025-01-23',
+          provisions: [{ chapter: '3', section: '6' }],
+        },
+      },
+    ]);
+    expect(parsed[3]?.status === 'found' && parsed[3].headnote).toContain('KKO:2005:122');
+
+    // 5. Extras: SSK, (name, N/YYYY), dated (D.M.YYYY/N), range url-only, and all negative controls.
+    expect(parsed[4]?.status === 'found' && parsed[4].cited_provisions).toEqual([
+      {
+        text: 'Luonnonsuojelulaki (SSK 1096/1996) 65 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1996/1096/fin@latest`,
+        provision_input: {
+          statute: '1096/1996',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-05-01',
+          provisions: [{ section: '65' }],
+        },
+      },
+      {
+        text: 'Laki porovahinkojen korvaamisesta (porovahinkolaki, 987/2011) 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2011/987/fin@latest`,
+        provision_input: {
+          statute: '987/2011',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-05-01',
+          provisions: [{ section: '1' }],
+        },
+      },
+      {
+        text: 'Työsopimuslaki (26.1.2001/55) 7 luku 3 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-05-01',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      },
+      {
+        text: 'Luonnonsuojelulaki (1096/1996) 1–3 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1996/1096/fin@latest`,
+      },
+      { text: 'Metsästyslaki 13 § (653/2000)' },
+      { text: 'IsyysL 42 § 2 mom 2 kohta (11/2015)' },
+      { text: 'Euroopan ihmisoikeussopimus (SopS 19/1990) 6 §' },
+      { text: 'Sopimus (FördrS 77/1968) 1 §' },
+      { text: 'Neuvoston asetus (44/2001) 5 §' },
+      { text: 'Rikoslaki (39/1889) 1 §' },
+      {
+        text: 'Tuleva laki (50/2030) 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2030/50/fin@latest`,
+      },
+      {
+        text: 'SK 1096/1996 65 §',
+        url: `${base}/akn/fi/act/statute/1996/1096/fin@`,
+      },
+    ]);
+    // Unlinked decision references stay in headnote, excluded from cited_provisions.
+    expect(parsed[4]?.status === 'found' && parsed[4].headnote).toContain('KHO 2020:167');
+    expect(parsed[4]?.status === 'found' && parsed[4].headnote).toContain(
+      'Se och jämför HFD 2023:62',
+    );
+
+    // 6. Swedish curated aliases resolve offline in headnotes (#101) with zero statute requests.
+    const sweRun = await runToolContract(getDecisionTool, {
+      decisions: ['KKO:2024:9702'],
+      language: 'swe',
+      sections: ['introduction'],
+    });
+    expectTextParity(sweRun);
+    const [sweDec] = getDecisionTool.output.parse(sweRun.structuredContent).decisions;
+    expect(sweDec?.status === 'found' && sweDec.cited_provisions).toEqual([
+      {
+        text: 'SL 21 kap. 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1889/39-001/swe@latest`,
+        provision_input: {
+          statute: '39-001/1889',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '21', section: '1' }],
+        },
+      },
+      {
+        text: 'RB 17 kap. 14 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1734/4-000/swe@latest`,
+        provision_input: {
+          statute: '4-000/1734',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '17', section: '14' }],
+        },
+      },
+      {
+        text: 'GL 6 §',
+        url: `${base}/akn/fi/act/statute-consolidated/1999/731/swe@latest`,
+        provision_input: {
+          statute: '731/1999',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-06-01',
+          provisions: [{ section: '6' }],
+        },
+      },
+      {
+        text: 'ABL 3 kap. 6 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2006/624/swe@latest`,
+        provision_input: {
+          statute: '624/2006',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '3', section: '6' }],
+        },
+      },
+      {
+        text: 'ArbetsavtalsL 7 kap. 3 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/swe@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'swe',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      },
+    ]);
+    // Only the 6 decision requests were sent — zero statute requests.
+    expect(http.calls).toHaveLength(6);
+  });
+
+  it('rejects contradictory aliases, EU nr prefixes, and non-Finlex prefixes in headnote linking while keeping legitimate Finnish acts (V2-F7)', async () => {
+    const uri = `${courtRoot}/2024/9709/fin@`;
+    http.route({
+      match: base + uri,
+      respond: new Response(
+        expression(
+          uri,
+          `<judgmentBody><introduction>
+            <p>RL 55/2001 1 §<br/>TSL 731/1999 6 §<br/>Förordning (EG) nr 44/2001 1 §<br/>Asetus (EU) nr 650/2012 1 §<br/>Komission täytäntöönpanoasetus (EU) N:o 123/2014 1 §<br/>ÅFS 123/2015 1 §<br/>SFS 123/2015 1 §</p>
+            <p>TSL 55/2001 7:3<br/>Työsopimuslaki 55/2001 7:3<br/>Laki EU-ympäristömerkistä 832/2014 1 §<br/>Valtioneuvoston asetus 713/2014 6 §<br/>Luonnonsuojelulaki (SSK 1096/1996) 61 § 3 momentti<br/>Ahvenanmaan itsehallintolaki (SSK 1144/1991) 19 § 3 mom ja 27 § 23 kohta</p>
+          </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
+          { work: '<FRBRdate name="dateIssued" date="2024-06-15"/>' },
+        ),
+      ),
+    });
+
+    const run = await runToolContract(getDecisionTool, {
+      decisions: ['KKO:2024:9709'],
+      sections: ['introduction'],
+    });
+    expectTextParity(run);
+    const [dec] = getDecisionTool.output.parse(run.structuredContent).decisions;
+    expect(dec?.status === 'found' && dec.cited_provisions).toEqual([
+      { text: 'RL 55/2001 1 §' },
+      { text: 'TSL 731/1999 6 §' },
+      { text: 'Förordning (EG) nr 44/2001 1 §' },
+      { text: 'Asetus (EU) nr 650/2012 1 §' },
+      { text: 'Komission täytäntöönpanoasetus (EU) N:o 123/2014 1 §' },
+      { text: 'ÅFS 123/2015 1 §' },
+      { text: 'SFS 123/2015 1 §' },
+      {
+        text: 'TSL 55/2001 7:3',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      },
+      {
+        text: 'Työsopimuslaki 55/2001 7:3',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      },
+      {
+        text: 'Laki EU-ympäristömerkistä 832/2014 1 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2014/832/fin@latest`,
+        provision_input: {
+          statute: '832/2014',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [{ section: '1' }],
+        },
+      },
+      {
+        text: 'Valtioneuvoston asetus 713/2014 6 §',
+        url: `${base}/akn/fi/act/statute-consolidated/2014/713/fin@latest`,
+        provision_input: {
+          statute: '713/2014',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [{ section: '6' }],
+        },
+      },
+      {
+        text: 'Luonnonsuojelulaki (SSK 1096/1996) 61 § 3 momentti',
+        url: `${base}/akn/fi/act/statute-consolidated/1996/1096/fin@latest`,
+        provision_input: {
+          statute: '1096/1996',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [{ section: '61', subsection: 3 }],
+        },
+      },
+      {
+        text: 'Ahvenanmaan itsehallintolaki (SSK 1144/1991) 19 § 3 mom ja 27 § 23 kohta',
+        url: `${base}/akn/fi/act/statute-consolidated/1991/1144/fin@latest`,
+        provision_input: {
+          statute: '1144/1991',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-15',
+          provisions: [
+            { section: '19', subsection: 3 },
+            { section: '27', item: 23 },
+          ],
+        },
+      },
+    ]);
+    expect(http.calls).toHaveLength(1);
+
+    // Schema wording precision (V3-3 and V3-6).
+    const decisionOut = JSON.stringify(
+      z.toJSONSchema(getDecisionTool.output, { io: 'output', target: 'draft-2020-12' }),
+    );
+    expect(decisionOut).toContain('no decision text');
+    expect(
+      getDecisionTool.errors?.find((e) => e.reason === 'conflicting_decision_selectors')?.when,
+    ).toContain('outline: true');
+
+    const proposalOut = JSON.stringify(
+      z.toJSONSchema(getGovernmentProposalTool.output, { io: 'output', target: 'draft-2020-12' }),
+    );
+    expect(proposalOut).toContain('matched provision rationale blocks');
+  });
   it('keeps a search row usable as an exact selector on a legacy continuation', async () => {
     const slug = 'supreme-administrative-court-precedent';
     const legacy = '/akn/fi/judgment/supreme-administrative-court-precedent/1985/A-II-80/swe@';
-    const xml = expression(legacy, '<header><docNumber>KHO:1985-A-II-80</docNumber></header>');
+    const xml = expression(
+      legacy,
+      '<header><docNumber>KHO:1985-A-II-80</docNumber></header><judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>',
+    );
     const query = 'limit=1&langAndVersion=swe%40&sortBy=number';
     const list = `${base}/akn/fi/doc/${slug}/list?${query}`;
     http.route(
@@ -280,7 +732,7 @@ describe('Decision reads', () => {
     khoH1157:
       '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157"/><FRBRalias name="ecli" value="ECLI:FI:KHO:2021:H1157"/><FRBRalias name="diaryNumber" value="924/2020"/><FRBRalias name="archivalRecord" value="H1157"/><FRBRdate date="2021-04-07" name="dateIssued"/><FRBRsubtype value="supreme-administrative-court-decision-summary"/><FRBRnumber value="H1157"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-decision-summary/2021/H1157/fin@"/><FRBRdate date="2021-04-07" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>KHO 7.4.2021/H1157</docNumber></p></header><judgmentBody><introduction><p>Ulkomaalaisasia.</p></introduction></judgmentBody></judgment></akomaNtoso>',
     khoH1696:
-      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696"/><FRBRalias name="ecli" value="ECLI:FI:KHO:2021:H1696"/><FRBRalias name="diaryNumber" value="20523/2020"/><FRBRalias name="archivalRecord" value="H1696"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRsubtype value="supreme-administrative-court-other-decision"/><FRBRnumber value="H1696"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>KHO 21.5.2021/H1696</docNumber></p></header><judgmentBody><introduction><p><b>Asia</b> Julkista hankintaa koskeva valituslupahakemus ja valitus</p></introduction></judgmentBody></judgment></akomaNtoso>',
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696"/><FRBRalias name="ecli" value="ECLI:FI:KHO:2021:H1696"/><FRBRalias name="diaryNumber" value="20523/2020"/><FRBRalias name="archivalRecord" value="H1696"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRsubtype value="supreme-administrative-court-other-decision"/><FRBRnumber value="H1696"/></FRBRWork><FRBRExpression><FRBRthis value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@/!main"/><FRBRuri value="/akn/fi/judgment/supreme-administrative-court-other-decision/2021/H1696/fin@"/><FRBRdate date="2021-05-21" name="dateIssued"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>KHO 21.5.2021/H1696</docNumber></p></header><judgmentBody><introduction><p><b>Asia</b> Julkista hankintaa koskeva valituslupahakemus ja valitus</p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody></judgment></akomaNtoso>',
     mao19:
       '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/19"/><FRBRalias name="diaryNumber" value="2020/198"/><FRBRdate date="2021-01-19" name="dateIssued"/><FRBRnumber value="19"/></FRBRWork><FRBRExpression><FRBRuri value="/akn/fi/judgment/market-court-decision/2021/19/fin@"/><FRBRlanguage language="fin"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>MAO:19/21</docNumber></p></header><judgmentBody><decision><p>Turvaamistoimi.</p></decision></judgmentBody></judgment></akomaNtoso>',
     maoH19:
@@ -542,7 +994,10 @@ describe('Decision reads', () => {
       return {
         uri: sweUri,
         transport: base + sweUri.replace('/judgment/', '/doc/'),
-        xml: expression(sweUri, `<header><docNumber>${docNumber}</docNumber></header>`),
+        xml: expression(
+          sweUri,
+          `<header><docNumber>${docNumber}</docNumber></header><judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>`,
+        ),
       };
     });
     http.route(
@@ -708,7 +1163,7 @@ describe('Decision reads', () => {
         <p>55/2001 2 §</p>
         <p>39-001/1889 21:1</p>
         <p>SK 55/2001 7:3</p>
-      </introduction></judgmentBody>`,
+      </introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>`,
         ),
       ),
     });
@@ -928,19 +1383,28 @@ describe('Decision reads', () => {
       {
         match: `${base}/akn/fi/doc/supreme-court-other-decision/2023/275/fin@`,
         respond: new Response(
-          expression(kko275, '<header><docNumber>KKO 275/2026</docNumber></header>'),
+          expression(
+            kko275,
+            '<header><docNumber>KKO 275/2026</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-court-other-decision/2026/24/fin@`,
         respond: new Response(
-          expression(kko24, '<header><docNumber>KKO 1068 6086/2026</docNumber></header>'),
+          expression(
+            kko24,
+            '<header><docNumber>KKO 1068 6086/2026</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/16/fin@`,
         respond: new Response(
-          expression(kko16, '<header><docNumber>KKO 16/2024</docNumber></header>'),
+          expression(
+            kko16,
+            '<header><docNumber>KKO 16/2024</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
@@ -954,24 +1418,38 @@ describe('Decision reads', () => {
       },
       {
         match: `${base}/akn/fi/doc/supreme-court-other-decision/2024/992/fin@`,
-        respond: new Response(expression(noDocNum, '<judgmentBody/>')),
+        respond: new Response(
+          expression(
+            noDocNum,
+            '<judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
+        ),
       },
       {
         match: `${base}/akn/fi/doc/market-court-decision/2021/19/fin@`,
         respond: new Response(
-          expression(mao19, '<header><docNumber>MAO:19/21</docNumber></header>'),
+          expression(
+            mao19,
+            '<header><docNumber>MAO:19/21</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-administrative-court-precedent/1960/I-2/fin@`,
         respond: new Response(
-          expression(kho1960, '<header><docNumber>KHO:1960-I-2</docNumber></header>'),
+          expression(
+            kho1960,
+            '<header><docNumber>KHO:1960-I-2</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-court-precedent/2024/12/swe@`,
         respond: new Response(
-          expression(kko2024Swe, '<header><docNumber>HD:2024:12</docNumber></header>'),
+          expression(
+            kko2024Swe,
+            '<header><docNumber>HD:2024:12</docNumber></header><judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>',
+          ),
         ),
       },
       {
@@ -1078,7 +1556,10 @@ describe('Decision reads', () => {
         match: `${base}/akn/fi/doc/supreme-court-precedent/2024/889/fin@`,
         respond: () =>
           new Response(
-            expression(dedupKko, '<header><docNumber>KKO:2024:889</docNumber></header>'),
+            expression(
+              dedupKko,
+              '<header><docNumber>KKO:2024:889</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+            ),
           ),
       },
       {
@@ -1195,7 +1676,7 @@ describe('Decision reads', () => {
       respond: new Response(
         expression(
           uri,
-          '<judgmentBody><introduction><p>39/1889 21:1</p><p>rikoslain (39/1889) 21:1</p><p>työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti</p><p>TSL 7:2 §</p></introduction></judgmentBody>',
+          '<judgmentBody><introduction><p>39/1889 21:1</p><p>rikoslain (39/1889) 21:1</p><p>työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti</p><p>TSL 7:2 §</p></introduction><decision><p>Ratkaisu.</p></decision></judgmentBody>',
           { work: '<FRBRdate name="dateIssued" date="2024-06-01"/>' },
         ),
       ),
@@ -1206,7 +1687,17 @@ describe('Decision reads', () => {
     expect(result?.status === 'found' && result.cited_provisions).toEqual([
       { text: '39/1889 21:1' },
       { text: 'rikoslain (39/1889) 21:1' },
-      { text: 'työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti' },
+      {
+        text: 'työsopimuslain (55/2001) 7 luvun 2 §:n 1 momentti',
+        url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          asof: '2024-06-01',
+          provisions: [{ chapter: '7', section: '2', subsection: 1 }],
+        },
+      },
       {
         text: 'TSL 7:2 §',
         url: `${base}/akn/fi/act/statute-consolidated/2001/55/fin@latest`,
@@ -1221,6 +1712,616 @@ describe('Decision reads', () => {
     ]);
     // Only the single decision fetch — zero statute network requests.
     expect(http.calls).toHaveLength(1);
+  });
+
+  it('notices headnote-only and empty-body decisions and probes counterpart language after primary reads (#104)', async () => {
+    const hdSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1/swe@';
+    const hdFin = '/akn/fi/judgment/supreme-court-precedent/2024/1/fin@';
+    const khoFin = '/akn/fi/judgment/supreme-administrative-court-precedent/2025/36/fin@';
+    const khoSwe = '/akn/fi/judgment/supreme-administrative-court-precedent/2025/36/swe@';
+    const maoSwe = '/akn/fi/judgment/market-court-decision/2023/183/swe@';
+    const maoFin = '/akn/fi/judgment/market-court-decision/2023/183/fin@';
+    const maoSweXml =
+      '<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><judgment name="main"><meta><identification source="#organization_fi.finlex"><FRBRWork><FRBRuri value="/akn/fi/judgment/market-court-decision/2023/183"/><FRBRalias name="diaryNumber" value="341/2022"/><FRBRdate date="2023-04-17" name="dateIssued"/><FRBRnumber value="183"/></FRBRWork><FRBRExpression><FRBRuri value="/akn/fi/judgment/market-court-decision/2023/183/swe@"/><FRBRlanguage language="swe"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification></meta><header><p><docNumber>MAO:183/2023</docNumber></p></header><judgmentBody><decision><p/></decision></judgmentBody></judgment></akomaNtoso>';
+    const transport = (uri: string) => base + uri.replace('/judgment/', '/doc/');
+    http.route(
+      {
+        match: transport(hdSwe),
+        respond: new Response(
+          expression(
+            hdSwe,
+            '<header><docNumber>HD:2024:1</docNumber></header><judgmentBody><introduction><p>Rubrik på svenska.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(hdFin),
+        respond: new Response(
+          expression(
+            hdFin,
+            '<header><docNumber>KKO:2024:1</docNumber></header><judgmentBody><introduction><p>Otsikko.</p></introduction><decision><p>Korkein oikeus on tutkinut asian.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(khoFin),
+        respond: new Response(
+          expression(
+            khoFin,
+            '<header><docNumber>KHO:2025:36</docNumber></header><judgmentBody><introduction><p>Lyhennelmä suomeksi.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(khoSwe),
+        respond: new Response(
+          expression(
+            khoSwe,
+            '<header><docNumber>HFD:2025:36</docNumber></header><judgmentBody><introduction><p>Referat.</p></introduction><decision><p>Högsta förvaltningsdomstolens avgörande.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+      { match: transport(maoSwe), respond: new Response(maoSweXml) },
+      {
+        match: transport(maoFin),
+        respond: new Response(
+          expression(
+            maoFin,
+            '<header><docNumber>MAO:183/2023</docNumber></header><judgmentBody><motivation><p>Perustelut.</p></motivation><decision><p>Lopputulos.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+    );
+
+    const sweBatch = await runToolContract(getDecisionTool, {
+      decisions: ['HD:2024:1', 'KKO:2024:1', 'MAO:183/2023'],
+      language: 'swe',
+    });
+    expectTextParity(sweBatch);
+    const sweDecisions = getDecisionTool.output.parse(sweBatch.structuredContent).decisions;
+    expect(sweDecisions).toMatchObject([
+      {
+        status: 'found',
+        uri: hdSwe,
+        notice:
+          'Finlex publishes only the headnote in Swedish. Read language fin for the decision text.',
+      },
+      {
+        status: 'found',
+        uri: hdSwe,
+        notice:
+          'Finlex publishes only the headnote in Swedish. Read language fin for the decision text.',
+      },
+      {
+        status: 'found',
+        uri: maoSwe,
+        notice:
+          'Finlex publishes no decision text in Swedish. Read language fin for the decision text.',
+      },
+    ]);
+    // Primary reads (HD:2024:1 + MAO:183/2023) settle before deduplicated counterpart probes!
+    const batchUrls = http.calls.map(({ request }) => request.url);
+    expect(batchUrls).toEqual([
+      transport(hdSwe),
+      transport(maoSwe),
+      transport(hdFin),
+      transport(maoFin),
+    ]);
+
+    const khoFinRun = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2025:36'],
+      language: 'fin',
+    });
+    expectTextParity(khoFinRun);
+    expect(getDecisionTool.output.parse(khoFinRun.structuredContent).decisions).toMatchObject([
+      {
+        status: 'found',
+        uri: khoFin,
+        notice:
+          'Finlex publishes only the headnote in Finnish. Read language swe for the decision text.',
+      },
+    ]);
+
+    const khoSweRun = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2025:36'],
+      language: 'swe',
+    });
+    expectTextParity(khoSweRun);
+    const [khoSweRow] = getDecisionTool.output.parse(khoSweRun.structuredContent).decisions;
+    expect(khoSweRow?.status).toBe('found');
+    expect(khoSweRow?.status === 'found' ? khoSweRow.notice : 'unexpected').toBeUndefined();
+  });
+
+  it('degrades failing/missing/bodyless counterpart probes with zero retries, skips excluded reads, joins mismatch notices, and propagates abort (#104)', async () => {
+    const transport = (uri: string) => base + uri.replace('/judgment/', '/doc/');
+    const missingSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1041/swe@';
+    const missingFin = '/akn/fi/judgment/supreme-court-precedent/2024/1041/fin@';
+    const bodylessSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1042/swe@';
+    const bodylessFin = '/akn/fi/judgment/supreme-court-precedent/2024/1042/fin@';
+    const failingSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1043/swe@';
+    const failingFin = '/akn/fi/judgment/supreme-court-precedent/2024/1043/fin@';
+    const malformedSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1044/swe@';
+    const malformedFin = '/akn/fi/judgment/supreme-court-precedent/2024/1044/fin@';
+    const mismatchSwe = '/akn/fi/judgment/supreme-court-other-decision/2024/1045/swe@';
+    const mismatchFin = '/akn/fi/judgment/supreme-court-other-decision/2024/1045/fin@';
+    const summaryArchive =
+      '/akn/fi/judgment/supreme-administrative-court-decision-summary/2019/50/fin@';
+    const oldKko = '/akn/fi/judgment/supreme-court-precedent/1977/II-9/fin@';
+    const emptyMaoSwe = '/akn/fi/judgment/market-court-decision/2023/1046/swe@';
+    const emptyMaoFin = '/akn/fi/judgment/market-court-decision/2023/1046/fin@';
+    const abortSwe = '/akn/fi/judgment/supreme-court-precedent/2024/1047/swe@';
+    const abortFin = '/akn/fi/judgment/supreme-court-precedent/2024/1047/fin@';
+
+    const caller = new AbortController();
+    http.route(
+      {
+        match: transport(missingSwe),
+        respond: new Response(
+          expression(
+            missingSwe,
+            '<judgmentBody><introduction><p>Rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      { match: transport(missingFin), respond: new Response(null, { status: 404 }) },
+      {
+        match: transport(bodylessSwe),
+        respond: new Response(
+          expression(
+            bodylessSwe,
+            '<judgmentBody><introduction><p>Rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(bodylessFin),
+        respond: new Response(
+          expression(
+            bodylessFin,
+            '<judgmentBody><introduction><p>Otsikko.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(failingSwe),
+        respond: new Response(
+          expression(failingSwe, '<judgmentBody><decision><p/></decision></judgmentBody>'),
+        ),
+      },
+      { match: transport(failingFin), respond: () => new Response(null, { status: 503 }) },
+      {
+        match: transport(malformedSwe),
+        respond: new Response(
+          expression(
+            malformedSwe,
+            '<judgmentBody><introduction><p>Rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      { match: transport(malformedFin), respond: () => new Response('<broken-xml') },
+      {
+        match: transport(mismatchSwe),
+        respond: new Response(
+          expression(
+            mismatchSwe,
+            '<header><docNumber>HD 9999/2024</docNumber></header><judgmentBody><introduction><p>Rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(mismatchFin),
+        respond: new Response(
+          expression(
+            mismatchFin,
+            '<header><docNumber>KKO 9999/2024</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(summaryArchive),
+        respond: new Response(
+          expression(
+            summaryArchive,
+            '<header><docNumber>KHO 11.1.2019/50</docNumber></header><judgmentBody><introduction><p>Tiivistelmä.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(oldKko),
+        respond: new Response(
+          expression(
+            oldKko,
+            '<header><docNumber>KKO 1977 II 9</docNumber></header><judgmentBody><introduction><p>Lyhyt tiivistelmä.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(emptyMaoSwe),
+        respond: new Response(
+          expression(emptyMaoSwe, '<judgmentBody><decision><p/></decision></judgmentBody>'),
+        ),
+      },
+      {
+        match: transport(emptyMaoFin),
+        respond: new Response(
+          expression(
+            emptyMaoFin,
+            '<judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(abortSwe),
+        respond: new Response(
+          expression(
+            abortSwe,
+            '<judgmentBody><introduction><p>Rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(abortFin),
+        respond: () => {
+          caller.abort(new DOMException('Caller cancelled probe', 'AbortError'));
+          return new Response(null, { status: 500 });
+        },
+      },
+    );
+
+    const degraded = await runToolContract(getDecisionTool, {
+      decisions: ['HD:2024:1041', 'HD:2024:1042', 'HD:2024:1043', 'HD:2024:1044', 'HD 1045/2024'],
+      language: 'swe',
+    });
+    expectTextParity(degraded);
+    expect(getDecisionTool.output.parse(degraded.structuredContent).decisions).toMatchObject([
+      { status: 'found', notice: 'Finlex publishes only the headnote in Swedish.' },
+      { status: 'found', notice: 'Finlex publishes only the headnote in Swedish.' },
+      { status: 'found', notice: 'Finlex publishes no decision text in Swedish.' },
+      { status: 'found', notice: 'Finlex publishes only the headnote in Swedish.' },
+      {
+        status: 'found',
+        notice:
+          'Finlex publishes this expression as HD 9999/2024. Finlex publishes only the headnote in Swedish. Read language fin for the decision text.',
+      },
+    ]);
+    // Exactly 1 fetch per failing counterpart (retries: 0, no retry storm on 503).
+    expect(http.calls.filter(({ request }) => request.url === transport(failingFin))).toHaveLength(
+      1,
+    );
+
+    // summary_archive, pre-1980 KKO limited summaries, and sections:["introduction"] with headnote skip probe.
+    const beforeSkips = http.calls.length;
+    const skipped = await runToolContract(getDecisionTool, {
+      decisions: ['KHO 11.1.2019/50', 'KKO 1977 II 9'],
+      language: 'fin',
+    });
+    expectTextParity(skipped);
+    const skippedRows = getDecisionTool.output.parse(skipped.structuredContent).decisions;
+    expect(
+      skippedRows[0]?.status === 'found' ? skippedRows[0].notice : 'unexpected',
+    ).toBeUndefined();
+    expect(skippedRows[1]).toMatchObject({
+      status: 'found',
+      notice: 'Finlex publishes a heading or short summary for this historical record.',
+    });
+    expect(http.calls.slice(beforeSkips).map(({ request }) => request.url)).toEqual([
+      transport(summaryArchive),
+      transport(oldKko),
+    ]);
+
+    const introWithHeadnote = await runToolContract(getDecisionTool, {
+      decisions: ['HD:2024:1041'],
+      language: 'swe',
+      sections: ['introduction'],
+    });
+    expectTextParity(introWithHeadnote);
+    const [introRow] = getDecisionTool.output.parse(introWithHeadnote.structuredContent).decisions;
+    expect(introRow?.status === 'found' ? introRow.notice : 'unexpected').toBeUndefined();
+
+    // sections:["introduction"] WITHOUT a headnote still emits the no-decision-text notice.
+    const introNoHeadnote = await runToolContract(getDecisionTool, {
+      decisions: ['MAO:1046/2023'],
+      language: 'swe',
+      sections: ['introduction'],
+    });
+    expectTextParity(introNoHeadnote);
+    expect(getDecisionTool.output.parse(introNoHeadnote.structuredContent).decisions).toMatchObject(
+      [
+        {
+          status: 'found',
+          notice:
+            'Finlex publishes no decision text in Swedish. Read language fin for the decision text.',
+        },
+      ],
+    );
+
+    // Caller AbortSignal propagates rather than degrading to first sentence.
+    const aborted = await runToolContract(
+      getDecisionTool,
+      { decisions: ['HD:2024:1047'], language: 'swe' },
+      { context: { signal: caller.signal } },
+    );
+    expect(aborted.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+  });
+
+  it('supports heading outlines and single-decision part selection with pre-I/O validation (#105, #104, #108)', async () => {
+    const transport = (uri: string) => base + uri.replace('/judgment/', '/doc/');
+    const khoFlat = '/akn/fi/judgment/supreme-administrative-court-precedent/2023/97/fin@';
+    const ttNested = '/akn/fi/judgment/labour-court-decision/2023/1/fin@';
+    const maoMulti = '/akn/fi/judgment/market-court-decision/2023/1830/fin@';
+    const headnoteOnlySwe = '/akn/fi/judgment/supreme-court-precedent/2024/1051/swe@';
+    const headnoteOnlyFin = '/akn/fi/judgment/supreme-court-precedent/2024/1051/fin@';
+
+    http.route(
+      {
+        match: transport(khoFlat),
+        respond: new Response(
+          expression(
+            khoFlat,
+            `<header><docNumber>KHO:2023:97</docNumber></header><judgmentBody>
+              <introduction><p>Lyhennelmä 😀.</p></introduction>
+              <decision>
+                <tblock><heading>Oikeudellinen arviointi</heading><p>Ensimmäinen arviointi.</p></tblock>
+                <tblock><heading>2.3 Kaivannaisjätteiden jätehuolto</heading></tblock>
+                <tblock><heading>Oikeudellinen arviointi</heading><p>Toinen arviointi.</p></tblock>
+                <tblock><heading>Päätös</heading><p>Lopputulos.</p></tblock>
+              </decision>
+            </judgmentBody>`,
+          ),
+        ),
+      },
+      {
+        match: transport(ttNested),
+        respond: new Response(
+          expression(
+            ttNested,
+            `<header><docNumber>TT 2023:1</docNumber></header><judgmentBody>
+              <decision>
+                <tblock><heading>Kanne</heading>
+                  <tblock><heading>Vaatimukset</heading><p>Kantaja vaatii.</p>
+                    <tblock><heading>Oikeudenkäyntikulut</heading><p>Kulut.</p></tblock>
+                  </tblock>
+                </tblock>
+              </decision>
+            </judgmentBody>`,
+          ),
+        ),
+      },
+      {
+        match: transport(maoMulti),
+        respond: new Response(
+          expression(
+            maoMulti,
+            `<header><docNumber>MAO:1830/2023</docNumber></header><judgmentBody>
+              <background><tblock><heading>Asian tausta</heading><p>Taustaa.</p></tblock></background>
+              <motivation><tblock><heading>Perustelut</heading><p>Perusteluteksti.</p></tblock></motivation>
+              <decision><tblock><heading>Lopputulos</heading><p>Valitus hylätään.</p></tblock></decision>
+            </judgmentBody>`,
+          ),
+        ),
+      },
+      {
+        match: transport(headnoteOnlySwe),
+        respond: new Response(
+          expression(
+            headnoteOnlySwe,
+            '<header><docNumber>HD:2024:1051</docNumber></header><judgmentBody><introduction><p>Endast rubrik.</p></introduction></judgmentBody>',
+          ),
+        ),
+      },
+      {
+        match: transport(headnoteOnlyFin),
+        respond: new Response(
+          expression(
+            headnoteOnlyFin,
+            '<header><docNumber>KKO:2024:1051</docNumber></header><judgmentBody><decision><p>Ratkaisu.</p></decision></judgmentBody>',
+          ),
+        ),
+      },
+    );
+
+    // Pre-I/O rejections: zero Finlex requests!
+    for (const [params, reason] of [
+      [
+        { decisions: ['KHO:2023:97', 'TT 2023:1'], parts: ['heading-1'] },
+        'parts_requires_single_decision',
+      ],
+      [
+        { decisions: ['KHO:2023:97'], outline: true, sections: ['decision'] },
+        'conflicting_decision_selectors',
+      ],
+      [
+        { decisions: ['KHO:2023:97'], outline: true, parts: ['heading-1'] },
+        'conflicting_decision_selectors',
+      ],
+      [
+        { decisions: ['KHO:2023:97'], parts: ['heading-1'], sections: ['decision'] },
+        'conflicting_decision_selectors',
+      ],
+      [
+        { decisions: ['KHO:2023:97'], outline: true, parts: ['heading-1'], sections: ['decision'] },
+        'conflicting_decision_selectors',
+      ],
+    ] as const) {
+      const rejected = await runToolContract(getDecisionTool, params as never);
+      expect(rejected, reason).toMatchObject({
+        isError: true,
+        structuredContent: { error: { data: { reason } } },
+      });
+      expect(JSON.stringify(rejected.content)).toContain(reason);
+    }
+    expect(http.calls).toHaveLength(0);
+
+    // Batch outline: true across flat KHO, nested TT (levels 1-3), multi-section MAO, and headingless headnote-only (#104 preserved).
+    const outlineRun = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2023:97', 'TT 2023:1', 'MAO:1830/2023', headnoteOnlySwe],
+      outline: true,
+    });
+    expectTextParity(outlineRun);
+    const outlined = getDecisionTool.output.parse(outlineRun.structuredContent).decisions;
+    expect(outlined).toMatchObject([
+      {
+        status: 'found',
+        sections: [],
+        missing_sections: [],
+        section_sizes: [
+          { name: 'introduction', characters: 13 },
+          { name: 'decision', characters: expect.any(Number) },
+        ],
+        headings: [
+          {
+            selector: 'heading-1',
+            heading: 'Oikeudellinen arviointi',
+            level: 1,
+            section: 'decision',
+          },
+          {
+            selector: 'heading-2',
+            heading: '2.3 Kaivannaisjätteiden jätehuolto',
+            level: 1,
+            section: 'decision',
+            characters: 34,
+          },
+          {
+            selector: 'heading-3',
+            heading: 'Oikeudellinen arviointi',
+            level: 1,
+            section: 'decision',
+          },
+          { selector: 'heading-4', heading: 'Päätös', level: 1, section: 'decision' },
+        ],
+      },
+      {
+        status: 'found',
+        sections: [],
+        headings: [
+          { selector: 'heading-1', heading: 'Kanne', level: 1, section: 'decision' },
+          { selector: 'heading-2', heading: 'Vaatimukset', level: 2, section: 'decision' },
+          { selector: 'heading-3', heading: 'Oikeudenkäyntikulut', level: 3, section: 'decision' },
+        ],
+      },
+      {
+        status: 'found',
+        sections: [],
+        headings: [
+          { selector: 'heading-1', heading: 'Asian tausta', level: 1, section: 'background' },
+          { selector: 'heading-2', heading: 'Perustelut', level: 1, section: 'motivation' },
+          { selector: 'heading-3', heading: 'Lopputulos', level: 1, section: 'decision' },
+        ],
+      },
+      {
+        status: 'found',
+        sections: [],
+        headings: [],
+        section_sizes: [{ name: 'introduction', characters: 14 }],
+        notice:
+          'Finlex publishes only the headnote in Swedish. Read language fin for the decision text.',
+      },
+    ]);
+
+    // Single-decision parts: selector + NFC/NFD exact heading + duplicate/ambiguous + missing; status stays found.
+    const partsRun = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2023:97'],
+      parts: [
+        'heading-3',
+        'Pa\u0308a\u0308to\u0308s',
+        'heading-3',
+        'Oikeudellinen arviointi',
+        'heading-99',
+      ],
+    });
+    expectTextParity(partsRun);
+    expect(getDecisionTool.output.parse(partsRun.structuredContent).decisions).toMatchObject([
+      {
+        status: 'found',
+        sections: [
+          {
+            name: 'decision',
+            selector: 'heading-3',
+            heading: 'Oikeudellinen arviointi',
+            text: 'Oikeudellinen arviointi\n\nToinen arviointi.',
+          },
+          {
+            name: 'decision',
+            selector: 'heading-4',
+            heading: 'Päätös',
+            text: 'Päätös\n\nLopputulos.',
+          },
+        ],
+        missing_parts: ['heading-99'],
+        part_candidates: [
+          {
+            part: 'Oikeudellinen arviointi',
+            candidates: [{ selector: 'heading-1' }, { selector: 'heading-3' }],
+          },
+        ],
+      },
+    ]);
+
+    // Nested part includes subordinate <tblock> headings in text.
+    const nestedPart = await runToolContract(getDecisionTool, {
+      decisions: ['TT 2023:1'],
+      parts: ['heading-1'],
+    });
+    expectTextParity(nestedPart);
+    expect(getDecisionTool.output.parse(nestedPart.structuredContent).decisions).toMatchObject([
+      {
+        status: 'found',
+        sections: [
+          {
+            name: 'decision',
+            selector: 'heading-1',
+            heading: 'Kanne',
+            text: 'Kanne\n\nVaatimukset\n\nKantaja vaatii.\n\nOikeudenkäyntikulut\n\nKulut.',
+          },
+        ],
+      },
+    ]);
+
+    // parts on headnote-only decision preserves #104 notice and reports missing_parts.
+    const partsHeadnote = await runToolContract(getDecisionTool, {
+      decisions: [headnoteOnlySwe],
+      parts: ['heading-1'],
+    });
+    expectTextParity(partsHeadnote);
+    expect(getDecisionTool.output.parse(partsHeadnote.structuredContent).decisions).toMatchObject([
+      {
+        status: 'found',
+        sections: [],
+        missing_parts: ['heading-1'],
+        notice:
+          'Finlex publishes only the headnote in Swedish. Read language fin for the decision text.',
+      },
+    ]);
+
+    // outline: false and blank outline/parts act as omitted; calls without outline/parts stay unchanged.
+    const falseOutline = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2023:97'],
+      outline: false,
+      sections: ['introduction'],
+    });
+    expectTextParity(falseOutline);
+    const [plainRow] = getDecisionTool.output.parse(falseOutline.structuredContent).decisions;
+    expect(plainRow?.status).toBe('found');
+    if (plainRow?.status === 'found') {
+      expect(plainRow.headings).toBeUndefined();
+      expect(plainRow.section_sizes).toBeUndefined();
+      expect(plainRow.missing_parts).toBeUndefined();
+      expect(plainRow.part_candidates).toBeUndefined();
+      expect(plainRow.sections[0]).toEqual({ name: 'introduction', text: 'Lyhennelmä 😀.' });
+    }
+    const blankOpts = await runToolContract(getDecisionTool, {
+      decisions: ['KHO:2023:97'],
+      outline: '   ',
+      parts: '',
+    } as never);
+    expectTextParity(blankOpts);
+    expect(getDecisionTool.output.parse(blankOpts.structuredContent).decisions[0]).toMatchObject({
+      status: 'found',
+      sections: [{ name: 'introduction' }, { name: 'decision' }],
+    });
   });
 });
 
@@ -1645,15 +2746,30 @@ describe('Government proposal reads', () => {
     http.route(
       {
         match: `${base}/akn/fi/doc/supreme-court-precedent/2024/778/swe@`,
-        respond: new Response(expression(swePrecedent, '')),
+        respond: new Response(
+          expression(
+            swePrecedent,
+            '<judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>',
+          ),
+        ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-court-other-decision/2023/7781/swe@`,
-        respond: new Response(expression(sweKkoOther, '')),
+        respond: new Response(
+          expression(
+            sweKkoOther,
+            '<judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>',
+          ),
+        ),
       },
       {
         match: `${base}/akn/fi/doc/supreme-administrative-court-other-decision/2023/7782/swe@`,
-        respond: new Response(expression(sweKhoOther, '')),
+        respond: new Response(
+          expression(
+            sweKhoOther,
+            '<judgmentBody><decision><p>Avgörande.</p></decision></judgmentBody>',
+          ),
+        ),
       },
       {
         match: base + finXmlProposal,
@@ -1724,4 +2840,436 @@ describe('Government proposal reads', () => {
       },
     });
   });
+
+  it('extracts section rationales across all Finlex marker forms, chapters, NFC parts, and negative controls (#106, #108)', async () => {
+    const he46 = `${proposalRoot}/2025/46/fin@`;
+    const rp46 = `${proposalRoot}/2025/46/swe@`;
+    const he19 = `${proposalRoot}/2014/19/fin@`;
+    const he157 = `${proposalRoot}/2000/157/fin@`;
+    const he10 = `${proposalRoot}/1997/10/fin@`;
+
+    http.route(
+      {
+        match: base + he46,
+        respond: new Response(
+          expression(
+            he46,
+            `<mainBody>
+              <hcontainer name="rationale">
+                <tblock><num>7</num><heading>Säännöskohtaiset perustelut</heading>
+                  <tblock><num>7.1</num><heading>Laki eräiden tekoälyjärjestelmien valvonnasta</heading>
+                    <p><b>11 §.</b> Ilmoitettu laitos.</p>
+                    <p><b>12 §.</b> <i>Valvonnan toimivaltuudet.</i> Ensimmäinen kappale.</p>
+                    <p>Toinen kappale.</p>
+                    <table><tr><th>Viranomainen</th><th>Tehtävä</th></tr><tr><td>Traficom</td><td>Valvonta</td></tr></table>
+                    <p><b>13 §.</b> Seuraamusmaksun määrääminen.</p>
+                  </tblock>
+                  <tblock><num>7.4</num><heading>Laki Finanssivalvonnasta annetun lain muuttamisesta</heading>
+                    <p><b>12 §.</b> Johtajan tehtävät.</p>
+                    <p>Jatkokappale.</p>
+                    <p>3 luku. Valvontavaltuudet.</p>
+                    <p><b>37 h §.</b> Tekoälyjärjestelmien valvonta.</p>
+                    <p><b>40 a §.</b> Rikemaksu ja seuraamusmaksu.</p>
+                    <p><b>50 å §.</b> Toiminta markkinavalvontaviranomaisena.</p>
+                    <p><b>71 §.</b> Oikeus luovuttaa tietoja.</p>
+                  </tblock>
+                </tblock>
+              </hcontainer>
+              <hcontainer name="bills">
+                <hcontainer name="bill"><heading>Lakiehdotus 1</heading>
+                  <section><num>12 §</num><heading>Valvonnan toimivaltuudet</heading><p>Lakiteksti.</p></section>
+                  <section><num>99 §</num><heading>Vain lakiehdotuksessa</heading><p>99 §. Ei perusteluissa.</p></section>
+                </hcontainer>
+              </hcontainer>
+            </mainBody>`,
+          ),
+        ),
+      },
+      {
+        match: base + rp46,
+        respond: new Response(
+          expression(rp46, '<mainBody><hcontainer name="contentAbsent"/></mainBody>'),
+        ),
+      },
+      {
+        match: `${base}${rp46}/main.pdf`,
+        respond: new Response(null, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        }),
+      },
+      {
+        match: base + he19,
+        respond: new Response(
+          expression(
+            he19,
+            `<mainBody>
+              <hcontainer name="rationale">
+                <tblock><num>1.1</num><heading>Yhdenvertaisuuslaki</heading>
+                  <p><b>10 §</b> . Erilaisen kohtelun yleinen oikeuttamisperuste.</p>
+                  <p>Jatkokappale 10 §:lle.</p>
+                  <p><b>15 §</b> . Lausunnon pyytäminen.</p>
+                  <p>8 a—8 e ja 14 §:n soveltamisesta tämän lain tavoitteiden kannalta merkittävässä asiassa.</p>
+                  <p>14 §:n mukaan sovelletaan yleisiä säännöksiä.</p>
+                  <p>14 § koskee vain poikkeustapauksia.</p>
+                </tblock>
+                <tblock><num>1.7</num><heading>Laki työsopimuslain muuttamisesta</heading>
+                  <p>1 luku Yleiset säännökset</p>
+                  <p><b>4 §.</b> Koeaika.</p>
+                  <p>2 luku Työnantajan velvollisuudet</p>
+                  <p><b>2 §.</b> Tasapuolinen kohtelu ja syrjintäkielto.</p>
+                  <p>12 luku Vahingonkorvausvelvollisuus</p>
+                  <p><b>2 §</b> . Korvaus työsopimuksen perusteettomasta päättämisestä.</p>
+                </tblock>
+              </hcontainer>
+            </mainBody>`,
+          ),
+        ),
+      },
+      {
+        match: base + he157,
+        respond: new Response(
+          expression(
+            he157,
+            `<mainBody>
+              <hcontainer name="rationale">
+                <tblock><num>7</num><heading>luku. Työsopimuksen irtisanomisperusteet</heading>
+                  <p>4) työntekijä rikkoo törkeällä tavalla 15 §:ssä säädettyä velvoitetta.</p>
+                  <p>2 §. <i>Työntekijän henkilöön liittyvät irtisanomisperusteet.</i> Perustelut.</p>
+                </tblock>
+                <tblock><heading>Erityisiä säännöksiä</heading>
+                  <p>14 § Yleissitovaksi vahvistetun työehtosopimuksen julkaiseminen. Perustelu.</p>
+                  <p>15 §. Palkkiot.</p>
+                </tblock>
+                <tblock><num>1.12.</num><heading>Opintovapaalaki</heading>
+                  <p>13 ja 13 a §. Pykälässä säädetään oikeudesta poiketa lain 4―10 §:n säännöksistä.</p>
+                </tblock>
+              </hcontainer>
+            </mainBody>`,
+          ),
+        ),
+      },
+      {
+        match: base + he10,
+        respond: new Response(
+          expression(
+            he10,
+            `<mainBody>
+              <hcontainer name="rationale">
+                <tblock><num>1.</num><heading>Lakiehdotuksen perustelut</heading>
+                  <p>6, 7, 9 ja 10 §. Ministeriöiden toimialajakojen joustavoittamista merkitsevä lainsäädäntö.</p>
+                  <p>2 kap. Allmänna bestämmelser</p>
+                  <p>1–3 och 5 §. Svensk motivering.</p>
+                  <p>8 a—8 e §. Bokstavsintervall.</p>
+                </tblock>
+              </hcontainer>
+            </mainBody>`,
+          ),
+        ),
+      },
+    );
+
+    // Pre-I/O rejections: invalid/subsection/item provision and outline filters with provision (0 requests).
+    for (const [params, reason] of [
+      [{ proposal: 'HE 46/2025', provision: 'not a section' }, 'invalid_provision'],
+      [{ proposal: 'HE 46/2025', provision: '12 §:n' }, 'invalid_provision'],
+      [{ proposal: 'HE 46/2025', provision: '0 §' }, 'invalid_provision'],
+      [{ proposal: 'HE 46/2025', provision: '12 § 1 mom.' }, 'invalid_provision'],
+      [{ proposal: 'HE 46/2025', provision: '7:2 1 mom. 1 kohta' }, 'invalid_provision'],
+      [{ proposal: 'HE 46/2025', provision: '12 §', max_level: 2 }, 'outline_filters_with_part'],
+      [
+        { proposal: 'HE 46/2025', provision: '12 §', parent: 'heading-1' },
+        'outline_filters_with_part',
+      ],
+    ] as const) {
+      const rejected = await runToolContract(getGovernmentProposalTool, params);
+      expect(rejected, JSON.stringify(params)).toMatchObject({
+        isError: true,
+        structuredContent: { error: { data: { reason } } },
+      });
+      expect(JSON.stringify(rejected.content)).toContain(reason);
+    }
+    expect(http.calls).toHaveLength(0);
+
+    // #108: NFD-decomposed part heading matches NFC XML heading cleanly.
+    const nfdPart = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 46/2025',
+      part: 'Sa\u0308a\u0308nno\u0308skohtaiset perustelut',
+    });
+    expectTextParity(nfdPart);
+    expect(nfdPart.structuredContent).toMatchObject({
+      result: { status: 'part', selector: 'heading-1', heading: 'Säännöskohtaiset perustelut' },
+    });
+
+    // Standard 12 §. scoped to heading-2 collects paragraphs AND sibling <table> until 13 §.
+    const he46Scoped = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 46/2025',
+      part: 'heading-2',
+      provision: '12 §',
+    });
+    expectTextParity(he46Scoped);
+    expect(he46Scoped.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        selector: 'heading-2',
+        heading: 'Laki eräiden tekoälyjärjestelmien valvonnasta',
+        provision: '12 §',
+        text: expect.stringContaining('| Traficom | Valvonta |'),
+      },
+    });
+    const scopedResult = getGovernmentProposalTool.output.parse(
+      he46Scoped.structuredContent,
+    ).result;
+    if (scopedResult.status === 'part') {
+      expect(scopedResult.text).not.toContain('11 §');
+      expect(scopedResult.text).not.toContain('13 §');
+    }
+
+    // Omitting part (or scoping to parent heading-1) finds both acts -> ambiguous!
+    for (const part of [undefined, 'heading-1', '   ']) {
+      const ambig = await runToolContract(getGovernmentProposalTool, {
+        proposal: 'HE 46/2025',
+        ...(part !== undefined ? { part } : {}),
+        provision: '12 §',
+      });
+      expectTextParity(ambig);
+      expect(ambig.structuredContent).toMatchObject({
+        result: {
+          status: 'ambiguous',
+          candidates: [
+            { selector: 'heading-2', provision: '12 §' },
+            { selector: 'heading-3', provision: '12 §' },
+          ],
+        },
+      });
+    }
+
+    // Paragraph chapter marker with period ("3 luku.") and boundary stop at Nordic "50 å §.".
+    const he46Chap = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 46/2025',
+      part: 'heading-1',
+      provision: '3:40 a',
+    });
+    expectTextParity(he46Chap);
+    const he46ChapRes = getGovernmentProposalTool.output.parse(he46Chap.structuredContent).result;
+    expect(he46ChapRes).toMatchObject({
+      status: 'part',
+      selector: 'heading-3',
+      provision: '40 a §',
+    });
+    if (he46ChapRes.status === 'part') {
+      expect(he46ChapRes.text).not.toContain('50 å');
+    }
+
+    // Bill <section> and bill <p> markers are never matched.
+    const billOnly = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 46/2025',
+      provision: '99 §',
+    });
+    expectTextParity(billOnly);
+    expect(billOnly.structuredContent).toMatchObject({
+      result: {
+        status: 'part_not_found',
+        number: 'HE 46/2025',
+        guidance: expect.stringContaining('outline'),
+      },
+    });
+
+    // HE 19/2014: space-before-dot ("10 § ."), multi-chapter ambiguity in one heading, and negative controls.
+    const he19DotSpace = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 19/2014',
+      part: 'heading-1',
+      provision: '10 §',
+    });
+    expectTextParity(he19DotSpace);
+    expect(he19DotSpace.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        selector: 'heading-1',
+        provision: '10 §',
+        text: expect.stringContaining('Jatkokappale 10 §:lle.'),
+      },
+    });
+
+    const he19Neg = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 19/2014',
+      provision: '14 §',
+    });
+    expectTextParity(he19Neg);
+    expect(he19Neg.structuredContent).toMatchObject({
+      result: { status: 'part_not_found' },
+    });
+
+    const he19Ambig = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 19/2014',
+      part: 'heading-2',
+      provision: '2 §',
+    });
+    expectTextParity(he19Ambig);
+    expect(he19Ambig.structuredContent).toMatchObject({
+      result: {
+        status: 'ambiguous',
+        candidates: [
+          { selector: 'heading-2', chapter: '2', provision: '2 §' },
+          { selector: 'heading-2', chapter: '12', provision: '2 §' },
+        ],
+      },
+    });
+
+    const he19Ch2 = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 19/2014',
+      part: 'heading-2',
+      provision: '2:2',
+    });
+    expectTextParity(he19Ch2);
+    expect(he19Ch2.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        provision: '2 §',
+        text: expect.stringContaining('Tasapuolinen kohtelu'),
+      },
+    });
+
+    const he19Ch12 = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 19/2014',
+      part: 'heading-2',
+      provision: '12:2',
+    });
+    expectTextParity(he19Ch12);
+    expect(he19Ch12.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        provision: '2 §',
+        text: expect.stringContaining('Korvaus työsopimuksen'),
+      },
+    });
+
+    // HE 157/2000: split <num>+<heading> chapter ("7" + "luku. ..."), no-dot capitalized ("14 § Yleissitovaksi..."), list ("13 ja 13 a §.").
+    const he157Ch = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 157/2000',
+      provision: '7 luku 2 §',
+    });
+    expectTextParity(he157Ch);
+    expect(he157Ch.structuredContent).toMatchObject({
+      result: { status: 'part', selector: 'heading-1', provision: '2 §' },
+    });
+
+    const he157NoDot = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 157/2000',
+      provision: '14 §',
+    });
+    expectTextParity(he157NoDot);
+    expect(he157NoDot.structuredContent).toMatchObject({
+      result: {
+        status: 'part',
+        selector: 'heading-2',
+        provision: '14 §',
+        text: expect.stringContaining('Yleissitovaksi'),
+      },
+    });
+
+    const he157List = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 157/2000',
+      provision: '13 a §',
+    });
+    expectTextParity(he157List);
+    expect(he157List.structuredContent).toMatchObject({
+      result: { status: 'part', selector: 'heading-3', provision: '13 ja 13 a §' },
+    });
+
+    // Mid-paragraph "4) työntekijä rikkoo... 15 §:ssä" does NOT match; only heading-2's "15 §." matches.
+    const he157MidPara = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 157/2000',
+      provision: '15 §',
+    });
+    expectTextParity(he157MidPara);
+    expect(he157MidPara.structuredContent).toMatchObject({
+      result: { status: 'part', selector: 'heading-2', provision: '15 §' },
+    });
+
+    // HE 10/1997: 4-section list ("6, 7, 9 ja 10 §."), Swedish chapter + range ("2 kap." + "1–3 och 5 §."), letter range ("8 a—8 e §.").
+    for (const [provision, expectedLabel] of [
+      ['7 §', '6, 7, 9 ja 10 §'],
+      ['2 kap. 2 §', '1–3 och 5 §'],
+      ['2:5', '1–3 och 5 §'],
+      ['2:8 c', '8 a—8 e §'],
+    ] as const) {
+      const hit = await runToolContract(getGovernmentProposalTool, {
+        proposal: 'HE 10/1997',
+        provision,
+      });
+      expectTextParity(hit);
+      expect(hit.structuredContent, provision).toMatchObject({
+        result: { status: 'part', selector: 'heading-1', provision: expectedLabel },
+      });
+    }
+
+    // PDF-only proposal (RP 46/2025 swe) stays pdf_only even when provision is supplied.
+    const rpPdf = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'RP 46/2025',
+      language: 'swe',
+      provision: '12 §',
+    });
+    expectTextParity(rpPdf);
+    expect(rpPdf.structuredContent).toMatchObject({
+      result: { status: 'pdf_only', url: `${base}${rp46}/main.pdf` },
+    });
+
+    // Blank provision acts as omitted and new inputs pass clean JSON Schema + 0 lint warnings.
+    const blankProvision = await runToolContract(getGovernmentProposalTool, {
+      proposal: 'HE 46/2025',
+      provision: '   ',
+    });
+    expectTextParity(blankProvision);
+    expect(blankProvision.structuredContent).toMatchObject({
+      result: { status: 'outline' },
+    });
+    const decisionSchema = z.toJSONSchema(getDecisionTool.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    });
+    expect(decisionSchema.properties).toMatchObject({
+      outline: { type: 'boolean' },
+      parts: { type: 'array' },
+    });
+    const proposalSchema = z.toJSONSchema(getGovernmentProposalTool.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    });
+    expect(proposalSchema.properties).toMatchObject({
+      provision: { type: 'string' },
+    });
+    const lint = validateDefinitions({ tools: [getDecisionTool, getGovernmentProposalTool] });
+    expect(lint.errors).toEqual([]);
+    expect(lint.warnings).toEqual([]);
+  });
+
+  it('keeps proposal section and chapter marker scanners linear across worst-case inputs and line-break shapes (#106)', () => {
+    // One long line ending in \n
+    expectLinearScan(
+      (size) => `${'1 § x'.repeat(Math.ceil(size / 5)).slice(0, size)}\ny`,
+      parseProposalSectionMarker,
+    );
+    // Breaks throughout (\r\n)
+    expectLinearScan(
+      (size) => '  \r\n'.repeat(Math.ceil(size / 4)).slice(0, size),
+      parseProposalSectionMarker,
+    );
+    // Unclosed list chain with no § closer
+    expectLinearScan(
+      (size) => `${'1, '.repeat(Math.ceil(size / 3)).slice(0, size)}x`,
+      parseProposalSectionMarker,
+    );
+    // Repeated leading whitespace before unclosed prefix
+    expectLinearScan((size) => `${' '.repeat(size)}12 §:n`, parseProposalSectionMarker);
+    // Chapter scanner: both line-break shapes and repeated openers
+    expectLinearScan(
+      (size) => `${'1 luku x'.repeat(Math.ceil(size / 8)).slice(0, size)}\ny`,
+      parseProposalChapterMarker,
+    );
+    expectLinearScan(
+      (size) => '  \r\n'.repeat(Math.ceil(size / 4)).slice(0, size),
+      parseProposalChapterMarker,
+    );
+  }, 0);
 });
