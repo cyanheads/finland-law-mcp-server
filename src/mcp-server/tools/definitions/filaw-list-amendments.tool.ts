@@ -34,8 +34,12 @@ export const filawListAmendments = tool('filaw_list_amendments', {
     provision: blankAsUndefined(provisionSelectorInput.optional()).describe(
       'Match a section such as 7:3 or 7 luku 3 § in Finlex editorial notes. Include the chapter for an ambiguous section. Subsections and items are not accepted.',
     ),
-    effective_from: day.describe('Earliest recorded commencement date, inclusive.'),
-    effective_to: day.describe('Latest recorded commencement date, inclusive.'),
+    effective_from: day.describe(
+      'Earliest commencement date, inclusive, matching recorded act dates and commencement-clause start dates.',
+    ),
+    effective_to: day.describe(
+      'Latest commencement date, inclusive, matching recorded act dates and commencement-clause start dates.',
+    ),
     status: blankAsUndefined(amendmentStatus.optional()).describe('Filter by current status.'),
     limit: blankNumber(z.number().int().positive().default(25)).describe(
       'Page size, reduced to 100 if larger.',
@@ -61,6 +65,7 @@ export const filawListAmendments = tool('filaw_list_amendments', {
       .string()
       .optional()
       .describe('Earliest consolidated version served in this language.'),
+    notices: z.array(z.string()).optional().describe('Statute selection notices.'),
     rows: z
       .array(
         z
@@ -79,6 +84,12 @@ export const filawListAmendments = tool('filaw_list_amendments', {
               .describe('Amendment’s served consolidation label.'),
             status: amendmentStatus,
             effective_from: z.array(z.string()).describe('Recorded start dates.'),
+            other_starts: z
+              .array(z.string())
+              .optional()
+              .describe(
+                'Additional calendar start dates stated in the commencement block that are not already in effective_from, sorted ascending.',
+              ),
             effective_to: z.array(z.string()).describe('Recorded last effective days.'),
             editorial_note: z.string().optional().describe('Finlex editorial note.'),
             change: z
@@ -102,6 +113,14 @@ export const filawListAmendments = tool('filaw_list_amendments', {
     limit: z.number().optional().describe('Effective page size.'),
     offset: z.number().optional().describe('Effective page offset.'),
     total: z.number().optional().describe('Number of matching amendment acts.'),
+    undated_rows: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Rows excluded by the date filter because they have neither a recorded nor a stated start date, counted after status filtering and before provision filtering and pagination.',
+      ),
     unscoped_rows: z
       .number()
       .int()

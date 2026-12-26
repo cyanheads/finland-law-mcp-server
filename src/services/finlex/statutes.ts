@@ -90,6 +90,17 @@ const versionCatalogs = new Map<
 >();
 const versionCatalogTtlMs = 10 * 60_000;
 const maxVersionCatalogs = 64;
+const autoChaptersSectionThreshold = 300;
+
+function mergeNotices(...groups: (readonly string[] | string | undefined)[]): string[] | undefined {
+  const merged: string[] = [];
+  for (const group of groups) {
+    if (!group) continue;
+    if (typeof group === 'string') merged.push(group);
+    else merged.push(...group);
+  }
+  return merged.length ? merged : undefined;
+}
 
 function labelsForLanguage(uris: readonly string[], work: string, language: Language) {
   return Object.freeze(
@@ -126,7 +137,11 @@ async function versionCatalog(uri: string, language: Language, signal: AbortSign
   return labelsForLanguage(uris, work, language);
 }
 
-async function select(input: Selection, signal: AbortSignal, options?: { skipTemporal?: boolean }) {
+async function select(
+  input: Selection,
+  signal: AbortSignal,
+  options?: { skipTemporal?: boolean; autoChaptersWhenLarge?: boolean },
+) {
   const version = input.version?.trim() || undefined;
   const date = input.asof?.trim() || undefined;
   if (input.collection === 'as_enacted' && (date || version)) {
@@ -171,10 +186,22 @@ async function select(input: Selection, signal: AbortSignal, options?: { skipTem
   }
   const work = statuteWork(identity.uri);
   const consolidated = input.collection === 'consolidated';
+  let skipTemporal = Boolean(options?.skipTemporal);
+  let autoChaptersSectionCount: number | undefined;
+  let identitySnapshot: ReturnType<typeof statuteSnapshot> | undefined;
+  if (options?.autoChaptersWhenLarge && !skipTemporal && consolidated && !date && !version) {
+    identitySnapshot = statuteSnapshot(identity.doc);
+    if (logicalSiblings(identitySnapshot.chapters).length > 0) {
+      const sectionCount = logicalSiblings(identitySnapshot.sections).length;
+      if (sectionCount > autoChaptersSectionThreshold) {
+        skipTemporal = true;
+        autoChaptersSectionCount = sectionCount;
+      }
+    }
+  }
+  const effectiveAsof = skipTemporal ? undefined : asof;
   const [labels, doc, counterpart] = await Promise.all([
-    consolidated && !options?.skipTemporal
-      ? versionCatalog(identity.uri, input.language, signal)
-      : [],
+    consolidated && !skipTemporal ? versionCatalog(identity.uri, input.language, signal) : [],
     version && statuteLabel(identity.uri) !== version
       ? getDocument(`${work}/${input.language}@${version}`, signal)
       : identity.doc,
@@ -192,7 +219,8 @@ async function select(input: Selection, signal: AbortSignal, options?: { skipTem
         : identityGuidance,
       ...selector,
     };
-  const snapshot = statuteSnapshot(doc);
+  const snapshot =
+    doc === identity.doc && identitySnapshot ? identitySnapshot : statuteSnapshot(doc);
   const page_url = finlexPageUrl(snapshot.uri, input.language);
   const title = documentTitle(doc);
   const alternate = counterpart && documentTitle(counterpart);
@@ -200,7 +228,7 @@ async function select(input: Selection, signal: AbortSignal, options?: { skipTem
   const history = statuteHistory(
     snapshot,
     labels,
-    asof,
+    effectiveAsof,
     signal,
     input.language === 'fin' ? title : alternate,
   );
@@ -209,8 +237,10 @@ async function select(input: Selection, signal: AbortSignal, options?: { skipTem
     status: 'found' as const,
     snapshot,
     history,
+    autoChaptersSectionCount,
     identity: {
       ...selector,
+      asof: effectiveAsof,
       statute: identity.number,
       expression_uri: snapshot.uri,
       ...(page_url && { page_url }),
@@ -620,9 +650,11 @@ export async function getProvision(
       };
     }),
   );
+  const notices = mergeNotices(identity.notices, history.uncheckedCompetingNotice());
   return {
     status: 'found' as const,
     ...identity,
+    ...(notices && { notices }),
     provisions,
     commencement_blocks: evidence.blocks,
   };
@@ -723,7 +755,9 @@ type ParsedStatutePart =
   | { kind: 'entry_into_force' }
   | { kind: 'chapter_number'; number: string }
   | { kind: 'structural_path'; path: string }
-  | { kind: 'annex'; index?: number | undefined };
+  | { kind: 'annex'; mode: 'sole' }
+  | { kind: 'annex'; mode: 'number'; number: number }
+  | { kind: 'annex'; mode: 'position'; index: number };
 
 const chapterNumberPart = /^(\d+(?:\s*[a-z])?)\s*(?:luku|kap\.?)?$/iu;
 const structuralPathPart = /^(?:body|part_[0-9a-z-]+(?:__chp_[0-9a-z-]+)?|chp_[0-9a-z-]+)$/iu;
@@ -739,19 +773,28 @@ function parseStatutePart(part: string): ParsedStatutePart | undefined {
   }
   const annexNumMatch = annexNumberPart.exec(part);
   if (annexNumMatch?.[1]) {
-    const index = Number(annexNumMatch[1]);
-    return Number.isSafeInteger(index) ? { kind: 'annex', index } : undefined;
+    const number = Number(annexNumMatch[1]);
+    return Number.isSafeInteger(number) ? { kind: 'annex', mode: 'number', number } : undefined;
   }
-  if (bareAnnexPart.test(part)) return { kind: 'annex' };
+  if (bareAnnexPart.test(part)) return { kind: 'annex', mode: 'sole' };
   const attachmentMatch = attachmentSelectorPart.exec(part);
   if (attachmentMatch?.[1]) {
     const index = Number(attachmentMatch[1]);
-    return Number.isSafeInteger(index) ? { kind: 'annex', index } : undefined;
+    return Number.isSafeInteger(index) ? { kind: 'annex', mode: 'position', index } : undefined;
   }
   if (structuralPathPart.test(part)) {
     return { kind: 'structural_path', path: part.toLowerCase() };
   }
   return undefined;
+}
+
+function formatAnnexList(annexes: readonly SnapshotAnnex[]): string {
+  return annexes
+    .map((entry) => {
+      const label = entry.printedLabel ?? entry.heading;
+      return label ? `${entry.selector} (${label})` : entry.selector;
+    })
+    .join(', ');
 }
 
 function annexMediaLinks(node: Element, uri: string) {
@@ -846,10 +889,11 @@ export async function getStatute(
   },
   signal: AbortSignal,
 ) {
-  const outlineMode = input.outline ?? 'sections';
+  const explicitOutline = input.outline;
   const part = input.part?.trim() || undefined;
   const explicitAsof = input.asof?.trim() || undefined;
-  if (outlineMode === 'chapters' && (part || input.include_evidence === true || explicitAsof)) {
+  const explicitVersion = input.version?.trim() || undefined;
+  if (explicitOutline === 'chapters' && (part || input.include_evidence === true || explicitAsof)) {
     throw validationError(
       'outline: "chapters" cannot be combined with part, include_evidence: true, or asof.',
       { reason: 'chapters_outline_incompatible' },
@@ -870,13 +914,31 @@ export async function getStatute(
       reason: 'commencement_labels_without_entry_into_force',
     });
   }
-  const selected = await select(input, signal, { skipTemporal: outlineMode === 'chapters' });
+  const autoChaptersWhenLarge =
+    explicitOutline === undefined &&
+    !part &&
+    !explicitAsof &&
+    !explicitVersion &&
+    input.include_evidence !== true;
+  const selected = await select(input, signal, {
+    skipTemporal: explicitOutline === 'chapters',
+    autoChaptersWhenLarge,
+  });
   if (selected.status !== 'found') return selected;
-  const { snapshot, identity, history, work, basics } = selected;
+  const { snapshot, identity, history, work, basics, autoChaptersSectionCount } = selected;
+  const outlineMode =
+    explicitOutline ?? (autoChaptersSectionCount !== undefined ? 'chapters' : 'sections');
+  const autoChaptersNotice =
+    autoChaptersSectionCount !== undefined
+      ? `Returned outline: "chapters" automatically because this statute has ${autoChaptersSectionCount} logical sections (over ${autoChaptersSectionThreshold}). Pass outline: "sections" to date every section (this can exceed a minute on large acts), or pass part to read a specific chapter or structural path.`
+      : undefined;
   const { doc, uri } = snapshot;
   const citations = await statuteReferences(doc, work, input.language, signal);
   const base = { ...identity, ...basics, ...citations, part };
-  const outlineDecrees = async () => {
+  const outlineDecrees = async (): Promise<{
+    issued_under_this_act?: Awaited<ReturnType<typeof decreeTitles>>['rows'];
+    notices?: string[] | undefined;
+  }> => {
     if (part || outlineMode === 'chapters' || !citations.issued_under_this_act.length) return {};
     const { rows, notices } = await decreeTitles(
       citations.issued_under_this_act,
@@ -885,7 +947,7 @@ export async function getStatute(
     );
     return {
       issued_under_this_act: rows,
-      ...(notices.length && { notices: [...(identity.notices ?? []), ...notices] }),
+      ...(notices.length && { notices: mergeNotices(identity.notices, notices) }),
     };
   };
   if (!statuteHasText(doc)) {
@@ -1023,8 +1085,10 @@ export async function getStatute(
         }))
       : undefined;
     const clause = input.collection === 'as_enacted' ? enactingClause(doc, uri) : undefined;
+    const notices = mergeNotices(identity.notices, autoChaptersNotice);
     return {
       ...base,
+      ...(notices && { notices }),
       status: 'found' as const,
       ...(clause && { enacting_clause: clause }),
       chapters: chapterRows,
@@ -1038,38 +1102,70 @@ export async function getStatute(
 
   const evidence = evidenceIndex();
   if (parsedPart?.kind === 'annex') {
-    if (parsedPart.index === undefined) {
-      if (snapshot.annexes.length === 0) {
-        return {
-          ...base,
-          status: 'part_not_found' as const,
-          guidance: 'This statute has no annexes.',
-        };
-      }
-      if (snapshot.annexes.length > 1) {
-        const list = snapshot.annexes.map((entry) => entry.selector).join(', ');
-        return {
-          ...base,
-          status: 'part_not_found' as const,
-          guidance: `This statute has ${snapshot.annexes.length} annexes (${list}). Specify one such as "liite 1" or "attachment_1", or omit part to read the outline.`,
-        };
-      }
-    }
-    const targetIndex = parsedPart.index ?? 1;
-    const targetAnnex = snapshot.annexes[targetIndex - 1];
-    if (!targetAnnex) {
-      const guidance = snapshot.annexes.length
-        ? `Annex ${targetIndex} was not found. Available annexes: ${snapshot.annexes.map((entry) => entry.selector).join(', ')}.`
-        : 'This statute has no annexes.';
+    if (snapshot.annexes.length === 0) {
       return {
         ...base,
         status: 'part_not_found' as const,
-        guidance,
+        guidance: 'This statute has no annexes.',
+      };
+    }
+    const annexList = formatAnnexList(snapshot.annexes);
+    let targetAnnex: SnapshotAnnex | undefined;
+    if (parsedPart.mode === 'sole') {
+      if (snapshot.annexes.length > 1) {
+        return {
+          ...base,
+          status: 'part_not_found' as const,
+          guidance: `This statute has ${snapshot.annexes.length} annexes (${annexList}). Specify one such as "liite 1" or "attachment_1", or omit part to read the outline.`,
+        };
+      }
+      targetAnnex = snapshot.annexes[0];
+    } else if (parsedPart.mode === 'position') {
+      targetAnnex = snapshot.annexes[parsedPart.index - 1];
+      if (!targetAnnex) {
+        return {
+          ...base,
+          status: 'part_not_found' as const,
+          guidance: `Annex ${parsedPart.index} was not found. Available annexes: ${annexList}.`,
+        };
+      }
+    } else {
+      const anyPrinted = snapshot.annexes.some((entry) => entry.printedNumber !== undefined);
+      if (anyPrinted) {
+        const matches = snapshot.annexes.filter(
+          (entry) => entry.printedNumber === parsedPart.number,
+        );
+        if (matches.length > 1) {
+          return {
+            ...base,
+            status: 'part_not_found' as const,
+            guidance: `Multiple annexes carry number ${parsedPart.number}. Use a positional selector instead. Available annexes: ${annexList}.`,
+          };
+        }
+        targetAnnex = matches[0];
+      } else {
+        targetAnnex = snapshot.annexes[parsedPart.number - 1];
+      }
+      if (!targetAnnex) {
+        return {
+          ...base,
+          status: 'part_not_found' as const,
+          guidance: `Annex ${parsedPart.number} was not found. Available annexes: ${annexList}.`,
+        };
+      }
+    }
+    if (!targetAnnex) {
+      return {
+        ...base,
+        status: 'part_not_found' as const,
+        guidance: `Available annexes: ${annexList}.`,
       };
     }
     const resolved = await history.resolveAnnex(targetAnnex);
+    const notices = mergeNotices(identity.notices, history.uncheckedCompetingNotice());
     return {
       ...base,
+      ...(notices && { notices }),
       status: 'found' as const,
       annexes: [formatAnnexRow(targetAnnex, resolved, evidence, true, true)],
       commencement_blocks: evidence.blocks,
@@ -1167,8 +1263,10 @@ export async function getStatute(
           ),
         ),
       );
+      const notices = mergeNotices(identity.notices, history.uncheckedCompetingNotice());
       return {
         ...base,
+        ...(notices && { notices }),
         status: 'found' as const,
         chapters: chapterRows,
         commencement_blocks: evidence.blocks,
@@ -1264,8 +1362,10 @@ export async function getStatute(
           return ordered.map(({ row }) => row);
         }),
       );
+      const notices = mergeNotices(identity.notices, history.uncheckedCompetingNotice());
       return {
         ...base,
+        ...(notices && { notices }),
         status: 'found' as const,
         chapters: partGroups.flat(),
         commencement_blocks: evidence.blocks,
@@ -1281,8 +1381,10 @@ export async function getStatute(
       });
       if (topSections.length) {
         const resolvedSections = await Promise.all(topSections.map(summarizeSection));
+        const notices = mergeNotices(identity.notices, history.uncheckedCompetingNotice());
         return {
           ...base,
+          ...(notices && { notices }),
           status: 'found' as const,
           chapters: [{ path: 'body', sections: resolvedSections }],
           commencement_blocks: evidence.blocks,
@@ -1338,9 +1440,15 @@ export async function getStatute(
     status === 'found' && input.collection === 'as_enacted' && !part
       ? enactingClause(doc, uri)
       : undefined;
+  const decrees = await outlineDecrees();
+  const notices = mergeNotices(
+    decrees.notices ?? identity.notices,
+    history.uncheckedCompetingNotice(),
+  );
   return {
     ...base,
-    ...(await outlineDecrees()),
+    ...decrees,
+    ...(notices && { notices }),
     status,
     ...(clause && { enacting_clause: clause }),
     chapters: chapterRows,
@@ -1419,7 +1527,7 @@ export async function listAmendments(
     if (!provision.chapter && sectionChapter) provision = { ...provision, chapter: sectionChapter };
   }
   const labels = await versionCatalog(identity.uri, input.language, signal);
-  const candidates = [...amendmentRows(identity.doc)]
+  const byStatus = [...amendmentRows(identity.doc)]
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([label, row]) => {
       const start = row.starts[0];
@@ -1440,6 +1548,7 @@ export async function listAmendments(
         ...(rowPageUrl && { page_url: rowPageUrl }),
         served_version: labels.includes(label) ? label : undefined,
         effective_from: row.starts,
+        ...(row.other_starts?.length && { other_starts: row.other_starts }),
         effective_to: row.ends,
         status,
         editorial_note: row.note,
@@ -1447,12 +1556,21 @@ export async function listAmendments(
         preparatory_works: row.preparatory_works,
       };
     })
-    .filter(
-      (row) =>
-        (!input.status || input.status === row.status) &&
-        ((!from && !to) ||
-          row.effective_from.some((date) => (!from || date >= from) && (!to || date <= to))),
-    );
+    .filter((row) => !input.status || input.status === row.status);
+  const dateFiltered = Boolean(from || to);
+  let undated = 0;
+  const candidates = dateFiltered
+    ? byStatus.filter((row) => {
+        const dates = row.other_starts
+          ? [...row.effective_from, ...row.other_starts]
+          : row.effective_from;
+        if (dates.length === 0) {
+          undated++;
+          return false;
+        }
+        return dates.some((date) => (!from || date >= from) && (!to || date <= to));
+      })
+    : byStatus;
   let unscoped = 0;
   const rows = provision
     ? candidates.flatMap((row) => {
@@ -1473,7 +1591,9 @@ export async function listAmendments(
     expression_uri: uri,
     ...(page_url && { page_url }),
     first_served_version: labels[0],
+    ...(identity.notice && { notices: [identity.notice] }),
     rows: rows.slice(input.offset, next),
+    ...(dateFiltered && { undated_rows: undated }),
     ...(provision && { unscoped_rows: unscoped }),
     limit,
     offset: input.offset,

@@ -48,7 +48,12 @@ const annex = z
       .string()
       .describe('Positional annex selector for filaw_get_statute part (such as attachment_1).'),
     path: z.string().optional().describe('Stable structural path when present in Finlex XML.'),
-    heading: z.string().optional().describe('Finlex annex heading, when present.'),
+    heading: z
+      .string()
+      .optional()
+      .describe(
+        'Finlex annex heading, or the printed Liite/Bilaga label when <heading> is omitted.',
+      ),
     state: z
       .enum(['effective', 'future', 'absent', 'repealed', 'snapshot', 'unresolved'])
       .optional()
@@ -111,18 +116,18 @@ const annex = z
 export const filawGetStatute = tool('filaw_get_statute', {
   title: 'Read Finnish Statute',
   description:
-    'Read a Finnish statute outline with metadata, one chapter or structural part with its wording, an annex (liite/bilaga), or published entry-into-force provisions. For large statutes, start with outline: "chapters" to inspect chapter and part summaries quickly without dating every section, then read a specific chapter or path via part. Use filaw_get_provision for individual section addresses. Select as_enacted for original Statute Book text or an exact version for adopted snapshot wording.',
+    'Read a Finnish statute outline with metadata, one chapter or structural part with its wording, an annex (liite/bilaga), or published entry-into-force provisions. Consolidated chaptered statutes with more than 300 logical sections automatically return outline: "chapters" when outline, part, asof, version, and include_evidence are omitted (pass outline: "sections" explicitly to date every section). For other large statutes, start with outline: "chapters" to inspect chapter and part summaries quickly without dating every section, then read a specific chapter or path via part. Use filaw_get_provision for individual section addresses. Select as_enacted for original Statute Book text or an exact version for adopted snapshot wording.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...selection,
-    outline: blankAsUndefined(z.enum(['sections', 'chapters']).default('sections')).describe(
-      'Outline detail when part is omitted: "sections" (default) lists and dates every section; "chapters" returns chapter and chapterless-part summaries with section counts and ranges without fetching older versions or decree titles.',
+    outline: blankAsUndefined(z.enum(['sections', 'chapters']).optional()).describe(
+      'Outline detail when part is omitted: "sections" lists and dates every section; "chapters" returns chapter and chapterless-part summaries with section counts and ranges without fetching older versions or decree titles. Defaults to "chapters" on consolidated chaptered statutes with more than 300 logical sections when outline, part, asof, version, and include_evidence are omitted; otherwise defaults to "sections".',
     ),
     include_evidence: blankBoolean(z.boolean().optional()).describe(
       'Include per-section evidence in a sections outline. Chapter and annex reads always include it. Incompatible with outline: "chapters".',
     ),
     part: blankAsUndefined(z.string().trim().optional()).describe(
-      'Chapter (7 luku, 7 kap.), structural path from the outline (part_3__chp_1, chp_7, part_4, body), annex (liite 1, bilaga 1, bare liite/bilaga when sole annex, or attachment_1), or entry_into_force. Omit for the outline.',
+      'Chapter (7 luku, 7 kap.), structural path from the outline (part_3__chp_1, chp_7, part_4, body), annex (liite N / bilaga N matched by printed annex number or positional fallback when unnumbered, bare liite/bilaga when sole annex, or positional attachment_N), or entry_into_force. Omit for the outline.',
     ),
     commencement_labels: blankStringArray(z.array(z.string()).optional()).describe(
       'Adoption labels such as 20251390 to select specific blocks when part is entry_into_force. Blank entries are ignored; omit for all blocks.',

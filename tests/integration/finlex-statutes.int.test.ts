@@ -1,5 +1,6 @@
 /** @fileoverview Statute reads and dated reconstruction against synthetic Finlex responses. */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-prov
 import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
+import { parsePrintedAnnexLabel } from '@/services/finlex/statute-history.js';
 import { first, markdown, parseDocuments, repealNoticeTarget } from '@/services/finlex/xml.js';
 import { base, expectTextParity, expression, stubFinlex } from './document-fixtures.js';
 import { expectLinearScan } from './scan-timing.js';
@@ -3658,7 +3660,10 @@ describe('chapters-only outline and structural part selectors (#79)', () => {
       { path: 'body', section_count: 2, first_section: '1', last_section: '13' },
     ]);
     expect(parsed.sections).toBeUndefined();
-    expect(parsed.annexes).toEqual([{ selector: 'attachment_1' }, { selector: 'attachment_2' }]);
+    expect(parsed.annexes).toEqual([
+      { selector: 'attachment_1', heading: 'Liite 1' },
+      { selector: 'attachment_2', heading: 'Liite 2' },
+    ]);
 
     const bodyRead = await runToolContract(filawGetStatute, {
       statute: '1022/2006',
@@ -4232,5 +4237,721 @@ describe('annexes in filaw_get_statute and filaw_get_provision guidance (#65)', 
     expectLinearScan((n) => `Liite ${' '.repeat(n)}x`, repealNoticeTarget);
     expectLinearScan((n) => `${' '.repeat(n)}Bilaga 3 x`, repealNoticeTarget);
     expectLinearScan((n) => `Liite ${'1'.repeat(n)} x`, repealNoticeTarget);
+  });
+
+  it('matches liite N / bilaga N by printed annex number, extracts headings when <heading> is omitted, and handles misses and duplicates (#84)', async () => {
+    const act905FinUri = '/akn/fi/act/statute/2020/905/fin@';
+    const act905SweUri = '/akn/fi/act/statute/2020/905/swe@';
+    const act617FinUri = '/akn/fi/act/statute/2026/617/fin@';
+    const dupFinUri = '/akn/fi/act/statute/2025/9091/fin@';
+    const unnumberedFinUri = '/akn/fi/act/statute/2025/9092/fin@';
+
+    const act905FinBody = `<preface><p><docTitle>Laki ympäristönsuojelulain muuttamisesta</docTitle></p></preface>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper">
+          <section eId="sec_1"><num>1 §</num><content><p>Muutos.</p></content></section>
+        </hcontainer>
+        <hcontainer name="attachments">
+          <hcontainer name="attachment"><content><p><i>Liite 1</i></p><p><b>LUVANVARAISET TOIMINNAT</b></p></content></hcontainer>
+          <hcontainer name="attachment"><content><p/><p><i>Liite 4</i></p><p><b>ILMOITUKSENVARAISET TOIMINNAT</b></p></content></hcontainer>
+        </hcontainer>
+      </body>`;
+    const act905SweBody = `<preface><p><docTitle>Lag om ändring av miljöskyddslagen</docTitle></p></preface>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper">
+          <section eId="sec_1"><num>1 §</num><content><p>Ändring.</p></content></section>
+        </hcontainer>
+        <hcontainer name="attachments">
+          <hcontainer name="attachment"><content><p><i>Bilaga 1</i></p><p><b>TILLSTÅNDSPLIKTIGA VERKSAMHETER</b></p></content></hcontainer>
+          <hcontainer name="attachment"><content><p><i>Bilaga 4</i></p><p><b>ANMÄLNINGSPLIKTIGA VERKSAMHETER</b></p></content></hcontainer>
+        </hcontainer>
+      </body>`;
+    const act617FinBody = `<preface><p><docTitle>Laki ympäristönsuojelulain muuttamisesta</docTitle></p></preface>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper">
+          <section eId="sec_1"><num>1 §</num><content><p>Muutos.</p></content></section>
+        </hcontainer>
+        <hcontainer name="attachments">
+          <hcontainer name="attachment"><content><p><i>Liite 1</i></p><p>LUVANVARAISET TOIMINNAT</p></content></hcontainer>
+          <hcontainer name="attachment"><content><p><i>Liite 3</i></p><p>ELÄINSUOJAN LUPARAJA</p></content></hcontainer>
+          <hcontainer name="attachment"><content><p><i>Liite 4</i></p><p>ILMOITUKSENVARAISET TOIMINNAT</p></content></hcontainer>
+        </hcontainer>
+      </body>`;
+    const dupFinBody = `<preface><p><docTitle>Kaksoisliitelaki</docTitle></p></preface>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper">
+          <section eId="sec_1"><num>1 §</num><content><p>Sisältö.</p></content></section>
+        </hcontainer>
+        <hcontainer name="attachments">
+          <hcontainer name="attachment"><content><p>Liite 1 — Ensimmäinen</p></content></hcontainer>
+          <hcontainer name="attachment"><content><p>LIITE 1. Toinen</p></content></hcontainer>
+        </hcontainer>
+      </body>`;
+    const unnumberedFinBody = `<preface><p><docTitle>Numeroimaton liitelaki</docTitle></p></preface>
+      <body>
+        <hcontainer name="statuteProvisionsWrapper">
+          <section eId="sec_1"><num>1 §</num><content><p>Sisältö.</p></content></section>
+        </hcontainer>
+        <hcontainer name="attachments">
+          <hcontainer name="attachment"><content><p>Liite 1-5: Taulukot</p></content></hcontainer>
+          <hcontainer name="attachment"><content><p>Liite 1a: Lisätaulukko</p></content></hcontainer>
+        </hcontainer>
+      </body>`;
+
+    http = stubFinlex([
+      {
+        match: `${base}${act905FinUri}`,
+        respond: new Response(expression(act905FinUri, act905FinBody)),
+      },
+      {
+        match: `${base}${act905SweUri}`,
+        respond: new Response(expression(act905SweUri, act905SweBody)),
+      },
+      {
+        match: `${base}${act617FinUri}`,
+        respond: new Response(expression(act617FinUri, act617FinBody)),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/2026/617/swe@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      { match: `${base}${dupFinUri}`, respond: new Response(expression(dupFinUri, dupFinBody)) },
+      {
+        match: `${base}/akn/fi/act/statute/2025/9091/swe@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}${unnumberedFinUri}`,
+        respond: new Response(expression(unnumberedFinUri, unnumberedFinBody)),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/2025/9092/swe@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+
+    // 1. 905/2020 fin: sections and chapters outlines carry printed headings
+    for (const outlineMode of ['sections', 'chapters'] as const) {
+      const run = await runToolContract(filawGetStatute, {
+        statute: '905/2020',
+        collection: 'as_enacted',
+        outline: outlineMode,
+      });
+      expectTextParity(run);
+      const out = filawGetStatute.output.parse(run.structuredContent);
+      expect(out.annexes?.map(({ selector, heading }) => ({ selector, heading }))).toEqual([
+        { selector: 'attachment_1', heading: 'Liite 1' },
+        { selector: 'attachment_2', heading: 'Liite 4' },
+      ]);
+    }
+
+    // 2. 905/2020 fin & swe: liite 4 / bilaga 4 -> attachment_2; liite 2 / bilaga 2 -> part_not_found with labels; attachment_2 stays positional
+    for (const [language, word] of [
+      ['fin', 'Liite'],
+      ['swe', 'Bilaga'],
+    ] as const) {
+      const hit4 = await runToolContract(filawGetStatute, {
+        statute: '905/2020',
+        collection: 'as_enacted',
+        language,
+        part: `${word.toLowerCase()} 4`,
+      });
+      expectTextParity(hit4);
+      const hit4Out = filawGetStatute.output.parse(hit4.structuredContent);
+      expect(hit4Out.status).toBe('found');
+      expect(hit4Out.annexes?.[0]).toMatchObject({
+        selector: 'attachment_2',
+        heading: `${word} 4`,
+      });
+
+      const miss2 = await runToolContract(filawGetStatute, {
+        statute: '905/2020',
+        collection: 'as_enacted',
+        language,
+        part: `${word.toLowerCase()} 2`,
+      });
+      expectTextParity(miss2);
+      const miss2Out = filawGetStatute.output.parse(miss2.structuredContent);
+      expect(miss2Out.status).toBe('part_not_found');
+      expect(miss2Out.guidance).toContain(`attachment_1 (${word} 1), attachment_2 (${word} 4)`);
+
+      const pos2 = await runToolContract(filawGetStatute, {
+        statute: '905/2020',
+        collection: 'as_enacted',
+        language,
+        part: 'attachment_2',
+      });
+      expectTextParity(pos2);
+      expect(filawGetStatute.output.parse(pos2.structuredContent).annexes?.[0]).toMatchObject({
+        selector: 'attachment_2',
+        heading: `${word} 4`,
+      });
+    }
+
+    // 3. 617/2026 fin: liite 1 -> attachment_1, liite 3 -> attachment_2, liite 4 -> attachment_3, liite 2 -> part_not_found
+    for (const [num, expectedSelector] of [
+      [1, 'attachment_1'],
+      [3, 'attachment_2'],
+      [4, 'attachment_3'],
+    ] as const) {
+      const run = await runToolContract(filawGetStatute, {
+        statute: '617/2026',
+        collection: 'as_enacted',
+        part: `liite ${num}`,
+      });
+      expectTextParity(run);
+      expect(filawGetStatute.output.parse(run.structuredContent).annexes?.[0]).toMatchObject({
+        selector: expectedSelector,
+        heading: `Liite ${num}`,
+      });
+    }
+    const miss617 = await runToolContract(filawGetStatute, {
+      statute: '617/2026',
+      collection: 'as_enacted',
+      part: 'liite 2',
+    });
+    expectTextParity(miss617);
+    expect(filawGetStatute.output.parse(miss617.structuredContent)).toMatchObject({
+      status: 'part_not_found',
+      guidance: expect.stringContaining(
+        'attachment_1 (Liite 1), attachment_2 (Liite 3), attachment_3 (Liite 4)',
+      ),
+    });
+
+    // 4. Duplicate printed number returns part_not_found with labels; positional attachment_2 still succeeds
+    const dupMiss = await runToolContract(filawGetStatute, {
+      statute: '9091/2025',
+      collection: 'as_enacted',
+      part: 'liite 1',
+    });
+    expectTextParity(dupMiss);
+    expect(filawGetStatute.output.parse(dupMiss.structuredContent)).toMatchObject({
+      status: 'part_not_found',
+      guidance: expect.stringContaining('attachment_1 (Liite 1), attachment_2 (Liite 1)'),
+    });
+    const dupPos = await runToolContract(filawGetStatute, {
+      statute: '9091/2025',
+      collection: 'as_enacted',
+      part: 'attachment_2',
+    });
+    expectTextParity(dupPos);
+    expect(filawGetStatute.output.parse(dupPos.structuredContent).annexes?.[0]?.selector).toBe(
+      'attachment_2',
+    );
+
+    // 5. Range/alphanumeric labels ("Liite 1-5", "Liite 1a") do not extract integer headings; fallback positional liite 2 works when none are numbered
+    const unnumOutline = await runToolContract(filawGetStatute, {
+      statute: '9092/2025',
+      collection: 'as_enacted',
+      outline: 'chapters',
+    });
+    expectTextParity(unnumOutline);
+    expect(filawGetStatute.output.parse(unnumOutline.structuredContent).annexes).toEqual([
+      { selector: 'attachment_1' },
+      { selector: 'attachment_2' },
+    ]);
+    const unnumPos = await runToolContract(filawGetStatute, {
+      statute: '9092/2025',
+      collection: 'as_enacted',
+      part: 'liite 2',
+    });
+    expectTextParity(unnumPos);
+    expect(filawGetStatute.output.parse(unnumPos.structuredContent).annexes?.[0]?.selector).toBe(
+      'attachment_2',
+    );
+  });
+
+  it('discovers printed Liite/Bilaga labels in the first <p> when <heading> is a generic wrapper like Säädösliite/Författningsbilaga (#84, V1-F1)', async () => {
+    const roadWork = '/akn/fi/act/statute-consolidated/2018/729';
+    const roadFin = `${roadWork}/fin@20260281`;
+    const roadSwe = `${roadWork}/swe@20260281`;
+    const roadMeta = `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+      <finlex:isInForce value="true"/>
+      <finlex:inForce><finlex:dateEntryIntoForce date="2020-06-01"/></finlex:inForce>
+      <finlex:amendedBy>
+        <finlex:statuteReference>
+          <finlex:ref href="/akn/fi/act/statute/2020/360">360/2020</finlex:ref>
+          <finlex:inForce><finlex:dateEntryIntoForce date="2020-06-01"/></finlex:inForce>
+        </finlex:statuteReference>
+      </finlex:amendedBy>
+    </proprietary>`;
+    const roadFinBody = `<preface><p><docTitle>Tieliikennelaki</docTitle></p></preface>
+      <body>
+        <chapter eId="chp_1"><num>1 luku</num><section eId="chp_1__sec_1"><num>1 §</num><content><p>Soveltamisala.</p></content></section></chapter>
+        <hcontainer name="attachments">
+          <hcontainer eId="attachment_1" name="attachment">
+            <heading>Säädösliite</heading>
+            <content><p>Liite 1</p><p>Liikenteenohjauslaitteet.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_2" name="attachment">
+            <heading>Liite 2</heading>
+            <content><p>Liikennevalo-opastimet.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_3" name="attachment">
+            <heading>Liite 3.1</heading>
+            <content><p>Liite 1 ei korvaa tätä merkkiryhmää.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_4" name="attachment">
+            <heading>Liite 9 (8.5.2020/360)</heading>
+            <content><p>Kääntyminen.</p></content>
+          </hcontainer>
+        </hcontainer>
+      </body>`;
+    const roadSweBody = `<preface><p><docTitle>Vägtrafiklag</docTitle></p></preface>
+      <body>
+        <chapter eId="chp_1"><num>1 kap.</num><section eId="chp_1__sec_1"><num>1 §</num><content><p>Tillämpningsområde.</p></content></section></chapter>
+        <hcontainer name="attachments">
+          <hcontainer eId="attachment_1" name="attachment">
+            <heading>Författningsbilaga</heading>
+            <content><p>Bilaga 1</p><p>Trafikanordningar.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_2" name="attachment">
+            <heading>Bilaga 2</heading>
+            <content><p>Trafikljussignaler.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_3" name="attachment">
+            <heading>Bilaga 3.1</heading>
+            <content><p>Bilaga 1 ersätter inte denna grupp.</p></content>
+          </hcontainer>
+          <hcontainer eId="attachment_4" name="attachment">
+            <heading>Bilaga 9 (8.5.2020/360)</heading>
+            <content><p>Vändningsförmåga.</p></content>
+          </hcontainer>
+        </hcontainer>
+      </body>`;
+
+    http = stubFinlex([
+      {
+        match: `${base}${roadWork}/fin@latest`,
+        respond: new Response(expression(roadFin, roadFinBody, { meta: roadMeta })),
+      },
+      {
+        match: `${base}${roadFin}`,
+        respond: new Response(expression(roadFin, roadFinBody, { meta: roadMeta })),
+      },
+      {
+        match: `${base}${roadWork}/swe@latest`,
+        respond: new Response(expression(roadSwe, roadSweBody, { meta: roadMeta })),
+      },
+      {
+        match: `${base}${roadSwe}`,
+        respond: new Response(expression(roadSwe, roadSweBody, { meta: roadMeta })),
+      },
+      {
+        match: /\/akn\/fi\/act\/statute\/2018\/729\//,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([
+          { akn_uri: `${base}${roadFin}` },
+          { akn_uri: `${base}${roadSwe}` },
+        ]),
+      },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+
+    for (const [language, word, wrapperHeading] of [
+      ['fin', 'Liite', 'Säädösliite'],
+      ['swe', 'Bilaga', 'Författningsbilaga'],
+    ] as const) {
+      const hit1 = await runToolContract(filawGetStatute, {
+        statute: '729/2018',
+        language,
+        version: '20260281',
+        part: `${word.toLowerCase()} 1`,
+      });
+      expectTextParity(hit1);
+      const hit1Out = filawGetStatute.output.parse(hit1.structuredContent);
+      expect(hit1Out.status).toBe('found');
+      expect(hit1Out.annexes?.[0]).toMatchObject({
+        selector: 'attachment_1',
+        heading: wrapperHeading,
+        wording: expect.stringContaining(`${word} 1`),
+      });
+
+      const hit9 = await runToolContract(filawGetStatute, {
+        statute: '729/2018',
+        language,
+        version: '20260281',
+        part: `${word.toLowerCase()} 9`,
+      });
+      expectTextParity(hit9);
+      expect(filawGetStatute.output.parse(hit9.structuredContent).annexes?.[0]?.selector).toBe(
+        'attachment_4',
+      );
+
+      // Miss lists attachment_1 with its printed label (Liite 1 / Bilaga 1) and does NOT mislabel attachment_3 (Liite 3.1) as Liite 1.
+      const miss5 = await runToolContract(filawGetStatute, {
+        statute: '729/2018',
+        language,
+        version: '20260281',
+        part: `${word.toLowerCase()} 5`,
+      });
+      expectTextParity(miss5);
+      const miss5Out = filawGetStatute.output.parse(miss5.structuredContent);
+      expect(miss5Out.status).toBe('part_not_found');
+      expect(miss5Out.guidance).toContain(
+        `attachment_1 (${word} 1), attachment_2 (${word} 2), attachment_3 (${word} 3.1), attachment_4 (${word} 9)`,
+      );
+    }
+  });
+
+  it('forwards #96 renamed-act identity notice through filaw_get_statute and filaw_get_provision', async () => {
+    const renamedWork = '/akn/fi/act/statute-consolidated/2014/917';
+    const oldUri = `${renamedWork}/fin@20171115`;
+    const latestUri = `${renamedWork}/fin@20260527`;
+    const oldXml = expression(
+      oldUri,
+      `<preface><p><docTitle>Tietoyhteiskuntakaari</docTitle></p></preface>
+       <body><chapter eId="chp_1"><num>1 luku</num><section eId="chp_1__sec_1"><num>1 §</num><content><p>Vanha teksti.</p></content></section></chapter></body>`,
+      {
+        meta: `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+          <finlex:isInForce value="true"/>
+          <finlex:inForce><finlex:dateEntryIntoForce date="2015-01-01"/></finlex:inForce>
+          <finlex:noteEditorial>Nimike muutettu L:lla 1003/2018.</finlex:noteEditorial>
+        </proprietary>`,
+      },
+    );
+    const latestXml = expression(
+      latestUri,
+      `<preface><p><docTitle>Laki sähköisen viestinnän palveluista</docTitle></p></preface>
+       <body><chapter eId="chp_1"><num>1 luku</num><section eId="chp_1__sec_1"><num>1 §</num><content><p>Nykyinen teksti.</p></content></section></chapter></body>`,
+      {
+        meta: `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+          <finlex:isInForce value="true"/>
+          <finlex:inForce><finlex:dateEntryIntoForce date="2015-01-01"/></finlex:inForce>
+          <finlex:noteEditorial>Nimike muutettu L:lla 1003/2018.</finlex:noteEditorial>
+        </proprietary>`,
+      },
+    );
+
+    http = stubFinlex([
+      {
+        match: (req) =>
+          req.url.includes('/statute-consolidated/list?') &&
+          req.url.includes('titleContains=Tietoyhteiskuntakaari'),
+        respond: Response.json([{ akn_uri: `${base}${oldUri}` }]),
+      },
+      {
+        match: (req) =>
+          req.url.includes('/statute-consolidated?') &&
+          req.url.includes('titleContains=Tietoyhteiskuntakaari'),
+        respond: new Response(`<AknXmlList><Results>${oldXml}</Results></AknXmlList>`),
+      },
+      {
+        match: `${base}${renamedWork}/fin@latest`,
+        respond: new Response(latestXml),
+      },
+      {
+        match: `${base}${renamedWork}/swe@latest`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: /\/akn\/fi\/act\/statute\/2014\/917\//,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([{ akn_uri: `${base}${latestUri}` }]),
+      },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+    ]);
+
+    const expectedNotice =
+      'Matched former title "Tietoyhteiskuntakaari". Current title of 917/2014 is "Laki sähköisen viestinnän palveluista".';
+
+    const statuteRun = await runToolContract(filawGetStatute, {
+      statute: 'Tietoyhteiskuntakaari',
+      asof: '2026-06-15',
+    });
+    expectTextParity(statuteRun);
+    expect(filawGetStatute.output.parse(statuteRun.structuredContent)).toMatchObject({
+      status: 'found',
+      statute: '917/2014',
+      title_fin: 'Laki sähköisen viestinnän palveluista',
+      notices: [expectedNotice],
+    });
+
+    const provRun = await runToolContract(filawGetProvision, {
+      statute: 'Tietoyhteiskuntakaari',
+      asof: '2026-06-15',
+      provisions: ['1 §'],
+    });
+    expectTextParity(provRun);
+    expect(filawGetProvision.output.parse(provRun.structuredContent)).toMatchObject({
+      status: 'found',
+      statute: '917/2014',
+      title_fin: 'Laki sähköisen viestinnän palveluista',
+      notices: [expectedNotice],
+    });
+
+    // Negative control: lookup by canonical statute number carries no former-title notice.
+    const byNumber = await runToolContract(filawGetProvision, {
+      statute: '917/2014',
+      asof: '2026-06-15',
+      provisions: ['1 §'],
+    });
+    expectTextParity(byNumber);
+    expect(filawGetProvision.output.parse(byNumber.structuredContent).notices).toBeUndefined();
+  });
+
+  it('keeps parsePrintedAnnexLabel accurate and linear across worst-case inputs (#84)', {
+    timeout: 0,
+  }, () => {
+    expect(parsePrintedAnnexLabel('Liite 1')).toEqual({ number: 1, label: 'Liite 1' });
+    expect(parsePrintedAnnexLabel('  Bilaga   4  ')).toEqual({ number: 4, label: 'Bilaga 4' });
+    expect(parsePrintedAnnexLabel('LIITE 2. Luettelo')).toEqual({ number: 2, label: 'Liite 2' });
+    expect(parsePrintedAnnexLabel('Liite 3 on kumottu A:lla. (5.2.2015/86)')).toEqual({
+      number: 3,
+      label: 'Liite 3',
+    });
+    expect(parsePrintedAnnexLabel('Liite 1 – Kuvaus')).toEqual({ number: 1, label: 'Liite 1' });
+    expect(parsePrintedAnnexLabel('Liite (11.12.2015/1482)')).toBeUndefined();
+    expect(parsePrintedAnnexLabel('Liitteet 1-5: STMa')).toBeUndefined();
+    expect(parsePrintedAnnexLabel('Liite 1-5: STMa')).toBeUndefined();
+    expect(parsePrintedAnnexLabel('Liite 1.2')).toBeUndefined();
+    expect(parsePrintedAnnexLabel('Liite 1a')).toBeUndefined();
+    expect(parsePrintedAnnexLabel('Liite 0')).toBeUndefined();
+
+    expectLinearScan((n) => `${' '.repeat(n)}Liite 4`, parsePrintedAnnexLabel);
+    expectLinearScan((n) => `Liite ${' '.repeat(n)}4`, parsePrintedAnnexLabel);
+    expectLinearScan((n) => `Bilaga ${'1'.repeat(n)} x`, parsePrintedAnnexLabel);
+    expectLinearScan((n) => `${'Liite '.repeat(n)}\ny`, parsePrintedAnnexLabel);
+    expectLinearScan((n) => `${'  \r\n'.repeat(n)}Liite 1`, parsePrintedAnnexLabel);
+  });
+
+  it('auto-switches consolidated chaptered statutes over 300 logical sections to outline: "chapters" when selectors are omitted (#103)', async () => {
+    // Verify JSON schema omits default on outline so omitted/blank is distinct from explicit "sections"
+    const inputSchema = z.toJSONSchema(filawGetStatute.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    }) as { properties?: Record<string, Record<string, unknown>> };
+    expect(inputSchema.properties?.outline?.default).toBeUndefined();
+
+    const makeChapteredBody = (
+      title: string,
+      sectionCount: number,
+      { addVersionDuplicate = false } = {},
+    ) => {
+      const sections: string[] = [];
+      for (let i = 1; i <= sectionCount; i++) {
+        if (addVersionDuplicate && i === 1) {
+          sections.push(
+            `<section eId="chp_1__sec_1v20260001" finlex:originalVersion="@20260001"><num>1 §</num><content><p>Uusi 1 §.</p></content></section>`,
+            `<hcontainer name="noteAuthorial"><content><p>L:lla 1/2026 muutettu 1 § tuli voimaan 1.2.2026. Aiempi sanamuoto kuuluu:</p></content></hcontainer>`,
+            `<section eId="chp_1__sec_1"><num>1 §</num><content><p>Vanha 1 §.</p></content></section>`,
+          );
+        } else {
+          sections.push(
+            `<section eId="chp_1__sec_${i}"><num>${i} §</num><content><p>Pykälä ${i}.</p></content></section>`,
+          );
+        }
+      }
+      return `<preface><p><docTitle>${title}</docTitle></p></preface>
+        <body xmlns:finlex="http://data.finlex.fi/schema/finlex">
+          <chapter eId="chp_1"><num>1 luku</num><heading>Yleiset säännökset</heading>${sections.join('')}</chapter>
+        </body>`;
+    };
+    const makeUnchapteredBody = (title: string, sectionCount: number) => {
+      const sections = Array.from(
+        { length: sectionCount },
+        (_, idx) =>
+          `<section eId="sec_${idx + 1}"><num>${idx + 1} §</num><content><p>Pykälä ${idx + 1}.</p></content></section>`,
+      ).join('');
+      return `<preface><p><docTitle>${title}</docTitle></p></preface><body>${sections}</body>`;
+    };
+
+    const metaFor = (
+      extraDecree = false,
+    ) => `<proprietary source="#finlex" xmlns:finlex="http://data.finlex.fi/schema/finlex">
+      <finlex:isInForce value="true"/>
+      <finlex:inForce><finlex:dateEntryIntoForce date="2020-01-01"/></finlex:inForce>
+      <finlex:amendedBy>
+        <finlex:statuteReference>
+          <finlex:ref href="/akn/fi/act/statute/2026/1">1/2026</finlex:ref>
+          <finlex:inForce><finlex:dateEntryIntoForce date="2026-02-01"/></finlex:inForce>
+        </finlex:statuteReference>
+      </finlex:amendedBy>
+      ${
+        extraDecree
+          ? `<finlex:statuteReferences><finlex:statuteReference name="issuedUnderThisAct"><finlex:ref href="/akn/fi/act/statute-consolidated/2024/7777">7777/2024</finlex:ref></finlex:statuteReference></finlex:statuteReferences>`
+          : ''
+      }
+    </proprietary>`;
+
+    const bigWork = '/akn/fi/act/statute-consolidated/2025/9101';
+    const bigLatest = `${bigWork}/fin@20260001`;
+    const boundaryWork = '/akn/fi/act/statute-consolidated/2025/9102';
+    const boundaryLatest = `${boundaryWork}/fin@20260001`;
+    const unchpWork = '/akn/fi/act/statute-consolidated/2025/9103';
+    const unchpLatest = `${unchpWork}/fin@20260001`;
+    const enactedBigUri = '/akn/fi/act/statute/2025/9104/fin@';
+
+    http = stubFinlex([
+      {
+        match: `${base}${bigWork}/fin@latest`,
+        respond: new Response(
+          expression(
+            bigLatest,
+            makeChapteredBody('Suuri laki', 301, { addVersionDuplicate: true }),
+            {
+              meta: metaFor(true),
+            },
+          ),
+        ),
+      },
+      {
+        match: `${base}${bigLatest}`,
+        respond: new Response(
+          expression(
+            bigLatest,
+            makeChapteredBody('Suuri laki', 301, { addVersionDuplicate: true }),
+            {
+              meta: metaFor(true),
+            },
+          ),
+        ),
+      },
+      {
+        match: `${base}${bigWork}/swe@latest`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}${bigWork}/swe@20260001`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}${boundaryWork}/fin@latest`,
+        respond: new Response(
+          expression(
+            boundaryLatest,
+            makeChapteredBody('Rajalaki', 300, { addVersionDuplicate: true }),
+            { meta: metaFor() },
+          ),
+        ),
+      },
+      {
+        match: `${base}${boundaryWork}/swe@latest`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}${unchpWork}/fin@latest`,
+        respond: new Response(
+          expression(unchpLatest, makeUnchapteredBody('Luvuton laki', 301), { meta: metaFor() }),
+        ),
+      },
+      {
+        match: `${base}${unchpWork}/swe@latest`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}${enactedBigUri}`,
+        respond: new Response(
+          expression(enactedBigUri, makeChapteredBody('Alkuperäinen suuri laki', 301)),
+        ),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/2025/9104/swe@`,
+        respond: new Response(null, { status: 404 }),
+      },
+      {
+        match: `${base}/akn/fi/act/statute-consolidated/2024/7777/fin@latest`,
+        respond: new Response(
+          expression(
+            '/akn/fi/act/statute-consolidated/2024/7777/fin@20240001',
+            '<preface><p><docTitle>Asetus 7777</docTitle></p></preface><body><section eId="sec_1"><num>1 §</num><content><p>A.</p></content></section></body>',
+          ),
+        ),
+      },
+      {
+        match: /\/statute-consolidated\/list\?/,
+        respond: Response.json([
+          { akn_uri: `${base}${bigLatest}` },
+          { akn_uri: `${base}${boundaryLatest}` },
+          { akn_uri: `${base}${unchpLatest}` },
+        ]),
+      },
+      { match: /\/statute-foreign-language-translation\/list\?/, respond: Response.json([]) },
+      {
+        match: /\/akn\/fi\/act\/statute\/2025\/(?:9101|9102|9103)\//,
+        respond: new Response(null, { status: 404 }),
+      },
+    ]);
+
+    // 1. Omitted and blank outline on 301 logical sections auto-switch to chapters with zero list/decree calls
+    for (const extra of [{}, { outline: '   ' as 'sections' }, { include_evidence: false }]) {
+      const beforeCalls = http.calls.length;
+      const run = await runToolContract(filawGetStatute, {
+        statute: '9101/2025',
+        ...extra,
+      });
+      expectTextParity(run);
+      const out = filawGetStatute.output.parse(run.structuredContent);
+      expect(out.status).toBe('found');
+      expect(out.asof).toBeUndefined();
+      expect(out.first_served_version).toBeUndefined();
+      expect(out.sections).toBeUndefined();
+      expect(out.chapters).toEqual([
+        {
+          path: 'chp_1',
+          number: '1',
+          heading: 'Yleiset säännökset',
+          section_count: 301,
+          first_section: '1',
+          last_section: '301',
+        },
+      ]);
+      expect(out.notices?.some((n) => n.includes('301') && n.includes('outline: "sections"'))).toBe(
+        true,
+      );
+      const addedCalls = http.calls.slice(beforeCalls).map(({ request }) => request.url);
+      expect(addedCalls.some((url) => url.includes('/statute-consolidated/list'))).toBe(false);
+      expect(addedCalls.some((url) => url.includes('/2024/7777/'))).toBe(false);
+    }
+
+    // 2. Exact 300 logical sections (301 raw <section> elements due to version group) stays in sections mode
+    const boundaryRun = await runToolContract(filawGetStatute, { statute: '9102/2025' });
+    expectTextParity(boundaryRun);
+    const boundaryOut = filawGetStatute.output.parse(boundaryRun.structuredContent);
+    expect(boundaryOut.asof).toBeDefined();
+    expect(boundaryOut.chapters?.[0]?.sections).toHaveLength(300);
+    expect(boundaryOut.notices).toBeUndefined();
+
+    // 3. Unchaptered 301-section act stays in sections mode
+    const unchpRun = await runToolContract(filawGetStatute, { statute: '9103/2025' });
+    expectTextParity(unchpRun);
+    const unchpOut = filawGetStatute.output.parse(unchpRun.structuredContent);
+    expect(unchpOut.asof).toBeDefined();
+    expect(unchpOut.sections).toHaveLength(301);
+
+    // 4. as_enacted chaptered 301-section act stays in sections mode
+    const enactedRun = await runToolContract(filawGetStatute, {
+      statute: '9104/2025',
+      collection: 'as_enacted',
+    });
+    expectTextParity(enactedRun);
+    expect(
+      filawGetStatute.output.parse(enactedRun.structuredContent).chapters?.[0]?.sections,
+    ).toHaveLength(301);
+
+    // 5. Explicit outline: "sections", asof, version, include_evidence: true, and part all stay in sections/part mode
+    for (const override of [
+      { outline: 'sections' as const },
+      { asof: '2026-06-15' },
+      { version: '20260001' },
+      { include_evidence: true },
+      { part: '1 luku' },
+    ]) {
+      const run = await runToolContract(filawGetStatute, {
+        statute: '9101/2025',
+        ...override,
+      });
+      expectTextParity(run);
+      const out = filawGetStatute.output.parse(run.structuredContent);
+      expect(out.chapters?.[0]?.sections).toHaveLength(301);
+      expect(out.notices?.some((n) => n.includes('outline: "chapters"'))).toBeFalsy();
+    }
   });
 });

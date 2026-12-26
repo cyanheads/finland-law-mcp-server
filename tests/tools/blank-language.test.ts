@@ -260,13 +260,13 @@ describe('blank-tolerant optional inputs (#74) and blank search text (#54)', () 
         asof: undefined,
         version: undefined,
         part: undefined,
-        outline: 'sections',
+        outline: undefined,
         include_evidence: undefined,
         commencement_labels: undefined,
       });
       expect(filawGetStatute.input.safeParse({ statute: blank }).success).toBe(false);
     }
-    expect(filawGetStatute.input.parse({ statute: '55/2001' }).outline).toBe('sections');
+    expect(filawGetStatute.input.parse({ statute: '55/2001' }).outline).toBeUndefined();
     expect(filawGetStatute.input.parse({ statute: '55/2001', outline: 'chapters' }).outline).toBe(
       'chapters',
     );
@@ -594,5 +594,43 @@ describe('blank-tolerant optional inputs (#74) and blank search text (#54)', () 
     expect(annexOutput.properties.annexes?.items?.properties?.editorial_notes?.description).toBe(
       'Finlex editorial remarks attached to this annex, rendered in Markdown with source links preserved; editorial metadata, not statutory text.',
     );
+  });
+
+  it('normalizes NFD strings to NFC before regex/enum checks while keeping clean JSON Schema (#108)', () => {
+    const nfdPaatos = 'päätös'.normalize('NFD');
+    const nfdTitle = 'maankäyttö'.normalize('NFD');
+    const nfdKeyword = 'Työturvallisuus'.normalize('NFD');
+    const nfdPart = 'Yleisperustelut ja pääasiallinen sisältö'.normalize('NFD');
+
+    expect(searchStatutesTool.input.parse({ statute_type: nfdPaatos }).statute_type).toBe('päätös');
+    expect(searchStatutesTool.input.parse({ title: nfdTitle, keyword: nfdKeyword })).toMatchObject({
+      title: 'maankäyttö',
+      keyword: 'Työturvallisuus',
+    });
+    expect(
+      searchDecisionsTool.input.parse({ court: 'KKO', keyword: 'Työsopimus'.normalize('NFD') })
+        .keyword,
+    ).toBe('Työsopimus');
+    expect(
+      searchGovernmentProposalsTool.input.parse({ title: 'työsopimuslain'.normalize('NFD') }).title,
+    ).toBe('työsopimuslain');
+    expect(
+      getGovernmentProposalTool.input.parse({ proposal: 'HE 1/2025', part: nfdPart }).part,
+    ).toBe('Yleisperustelut ja pääasiallinen sisältö');
+
+    // Existing blank/whitespace behavior survives NFC normalization.
+    expect(
+      searchStatutesTool.input.parse({ statute_type: '  \u00a0 ' }).statute_type,
+    ).toBeUndefined();
+    expect(searchStatutesTool.input.parse({ title: '  \u00a0 ' }).title).toBeUndefined();
+    expect(
+      searchStatutesTool.input.safeParse({ statute_type: 'päätös 123'.normalize('NFD') }).success,
+    ).toBe(false);
+
+    const searchSchema = z.toJSONSchema(searchStatutesTool.input, {
+      io: 'input',
+      target: 'draft-2020-12',
+    });
+    expect(JSON.stringify(searchSchema)).not.toContain('anyOf');
   });
 });
