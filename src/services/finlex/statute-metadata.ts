@@ -248,25 +248,49 @@ export type ScopedDate = {
   end?: string | undefined;
 };
 
+/** Closed-scope target for an exception clause whose date or path cannot be mapped to a ScopedDate. */
+export type UnresolvedScope =
+  | {
+      kind: 'chapter';
+      chapter: string;
+      path?: string | undefined;
+    }
+  | {
+      kind: 'section';
+      chapter?: string | undefined;
+      section: string;
+      subsection?: number | undefined;
+      path?: string | undefined;
+    }
+  | {
+      kind: 'annex';
+      number?: string | undefined;
+    };
+
 /** Amendment act metadata, commencement scope, and settled-date summary. */
 export type AmendmentRow = {
   act: string;
   uri: string;
   starts: string[];
   ends: string[];
+  other_starts?: string[] | undefined;
   note?: string | undefined;
   block?: string | undefined;
   scoped: boolean;
   scoped_dates?: ScopedDate[] | undefined;
+  unresolved_scopes?: UnresolvedScope[] | undefined;
   settled_from?: string | undefined;
   preparatory_works: string[];
 };
 
 type SectionIndex = {
   hasParts: boolean;
+  hasDuplicateSections: boolean;
   byChapter: Map<string, Set<string>>;
   byChapterSection: Map<string, Set<string>>;
   bySection: Map<string, Set<string>>;
+  byNumericSection: Map<number, Set<string>>;
+  byChapterNumericSection: Map<string, Set<string>>;
 };
 
 const monthsFin =
@@ -286,16 +310,16 @@ const sweMonthPattern = monthsSwe.join('|');
 const allMonthPattern = `${finMonthPattern}|${sweMonthPattern}`;
 
 const calendarDatePattern = new RegExp(
-  String.raw`(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(?<!\d)(\d{1,2}) (?:päivänä )?(${allMonthPattern}) (\d{4})(?!\d)`,
+  String.raw`(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(?<!\d)(\d{1,2})(?: ?päivänä)? (${allMonthPattern}) (\d{4})(?!\d)`,
   'gi',
 );
 const leadingStartDatePattern = new RegExp(
-  String.raw`^(?:(?:kuitenkin|dock) )?(?:(?:jo|vasta|redan|först) )?(?:den )?(?:(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(\d{1,2}) (?:päivänä )?(${allMonthPattern}) (\d{4})(?!\d))`,
+  String.raw`^(?:(?:kuitenkin|dock) )?(?:(?:jo|vasta|redan|först) )?(?:den )?(?:(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\s*\/|\d)|(\d{1,2})(?: ?päivänä)? (${allMonthPattern}) (\d{4})(?!\d))`,
   'i',
 );
 
 const commencementPredicate =
-  /\b(?:tulee|tulevat)\b[^.!?]{0,50}(?<![\p{L}\d])voimaan(?![\p{L}])|\bträder\b(?:[^.!?]|(?<=\b(?:kap|mom|st))\.){0,50}\bi kraft(?![\p{L}\d])/giu;
+  /\b(?:tulee|tulevat)\b[^.!?]{0,50}(?<![\p{L}\d])voimaan(?![\p{L}])|\bträder\b(?:[^.!?]|(?<=\b(?:avd|kap|mom|st))\.){0,50}\bi kraft(?![\p{L}\d])/giu;
 const commencementException = /\b(?:kuitenkin|dock|paitsi|utom)\b/iu;
 const finnishSubordinateBefore =
   /\b(?:kunnes|jonka\s+aikana|jolloin|ennen\s+kuin)\b[^.!?,;]{0,80}$/iu;
@@ -305,10 +329,41 @@ const swedishSubordinateBefore =
 
 const finnishDecree =
   /voimaantulosta\s+säädetään|(?<![\p{L}\d])voimaan(?!\p{L}|\s+(?:tullessa|tultua)\b)[^.!?]{0,50}asetuksella/iu;
-const swedishDecreeOrder = /\bi kraft\b[^.!?]{0,50}förordning/giu;
+const swedishDecreeOrder = /\bi kraft\b(?:[^.!?]|(?<=\b(?:avd|kap|mom|st))\.){0,80}förordning/giu;
 const swedishSeparateDeferral =
-  /\bikraftträdandet?\b[^.!?,;]{0,50}(?:föreskrivs|utfärdas|bestäms|stadgas)\b/giu;
-const swedishTemporalPrep = /(?<![\p{L}\d])(?:vid|före|efter)(?![\p{L}\d])[^.!?,;]{0,30}$/iu;
+  /\bikraftträdandet?\b(?:[^.!?;]|(?<=\b(?:avd|kap|mom|st))\.){0,120}(?:föreskrivs|utfärdas|bestäms|stadgas|fastställs)\b/giu;
+const swedishTemporalPrep =
+  /(?<![\p{L}\d])(?:vid|före|efter|från|innan|dagen\s+för)(?![\p{L}\d])[^.!?,;]{0,30}$/iu;
+
+const editorialDateGroup = String.raw`(?:den )?(?:\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}(?: ?päivänä)? (?:${allMonthPattern}) \d{4})`;
+const finEditorialConfirm1 = new RegExp(
+  String.raw`^Tämä (?:laki|asetus) on voimassa (?:L:n|A:n|VNA:n) \d{1,4}\/\d{4} mukaisesti (${editorialDateGroup}) alkaen$`,
+  'iu',
+);
+const finEditorialConfirm2 = new RegExp(
+  String.raw`^(?:L|A) \d{1,4}\/\d{4} (?:tuli|tulee) (?:voimaan (?:L:n|A:n|VNA:n) \d{1,4}\/\d{4} mukaisesti|(?:L:n|A:n|VNA:n) \d{1,4}\/\d{4} mukaisesti voimaan) (${editorialDateGroup})$`,
+  'iu',
+);
+const sweEditorialConfirm = new RegExp(
+  String.raw`^(?:L|F) \d{1,4}\/\d{4} (?:trädde|träder) i kraft (?:(${editorialDateGroup}) enligt (?:F|L) \d{1,4}\/\d{4}|enligt (?:F|L) \d{1,4}\/\d{4} (${editorialDateGroup}))$`,
+  'iu',
+);
+const wholeActDeferralFin =
+  /^(?:\d+\.\s+)?(?:Tämä (?:laki|asetus) tulee voimaan [^.!?;]{0,80}asetuksella|Tämän (?:lain|asetuksen) voimaantulosta säädetään\b)/iu;
+const wholeActDeferralSwe =
+  /^(?:\d+\.\s+)?(?:Denna (?:lag|förordning) träder i kraft [^.!?;]{0,80}(?:förordning|särskilt genom lag)|(?:Bestämmelser )?om (?:ikraftträdandet? av denna (?:lag|förordning)|denna (?:lags|förordnings) ikraftträdande) (?:föreskrivs|utfärdas|bestäms|stadgas|fastställs)\b)/iu;
+const deferralProvisionSignal =
+  /§|\b(?:luku|luvun|kap\.?|momentti|momentin|mom\.?|liite|liitteen|bilaga|osa|osan|avd\.?)\b/iu;
+const editorialCommencementOrRepeal =
+  /\b(?:voimaan|voimassa|i kraft|gäller|kumottu|kumotaan|upphävts|upphävs)\b/iu;
+const transitionalInstrumentEndFin =
+  /\bnojalla\s+annett(?:u|ut)\b[^.!?]{0,120}\b(?:määräys|määräykset|päätös|päätökset|lupa|luvat|hyväksyntä|hyväksynnät)\s+(?:on|ovat)\s+voimassa\b/iu;
+const transitionalInstrumentEndSwe =
+  /^(?:En|Ett)?\s*(?:föreskrift|föreskrifter|beslut|tillstånd|godkännande|godkännanden)\s+som\s+(?:meddelats|utfärdats|beviljats)\b[^.!?]{0,160}\bmed\s+stöd\s+av\b/iu;
+const nonStartClauseBoundary =
+  /(?<![\p{L}\d])(?:sovelletaan|tillämpas|kumotaan|kumoutuu|kumoutuvat|upphävs|upphäves|upphävas|upphäver|viimeistään|senast|siten,?\s+että|så,?\s+att)(?![\p{L}\d])/giu;
+const insidePredicateClosing =
+  /^\s*(?:(?:kuitenkin|jo|vasta|dock|redan|först)\s+)?(?:voimaan|i kraft)$/iu;
 
 const finValidityEndPattern = new RegExp(
   String.raw`(?<![\p{L}\d])(?:on|ovat)\s+(?:kuitenkin\s+)?(?:väliaikaisesti\s+)?voimassa\s+(?:(?<day>\d{1,2})\s+päivään\s+(?<month>${finMonthPattern})\s+(?<year>\d{4})|(?<numDay>\d{1,2})\.(?<numMonth>\d{1,2})\.(?<numYear>\d{4})(?!\s*\/|\d)|vuoden\s+(?<endYear>\d{4})\s+loppuun)(?:\s+(?:saakka|asti))?(?!\p{L})`,
@@ -323,8 +378,11 @@ const elidedValidityEndPattern = new RegExp(
   'giu',
 );
 
-const generalStatementOpener = /^(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning))\b/i;
-const generalEndOpener = /^(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning)|Se|Den)\b/i;
+const generalStatementOpener = /^(?:\d+\.\s+)?(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning))\b/i;
+const generalRestOpener =
+  /^(?:Muilta osin tämä (?:laki|asetus)|(?:Till övriga delar|I övrigt) träder denna (?:lag|förordning))\b/i;
+const generalEndOpener =
+  /^(?:\d+\.\s+)?(?:Tämä (?:laki|asetus)|Denna (?:lag|förordning)|Se (?:on|tulee)|Den (?:gäller|är|träder))\b/i;
 const trailingActCitations = /(?:\s*\(\s*\d{1,2}\.\d{1,2}\.\d{4}\s*\/\s*\d{1,4}\s*\))+\s*$/g;
 const trailingApplicationClause =
   /^,?\s*(?:ja|sekä|och|samt) (?:(?:sitä|niitä|den|de) )?(?:sovelletaan|tillämpas)\b/i;
@@ -332,24 +390,78 @@ const leadingClauseConjunction = /^,?\s*(?:ja|sekä|och|samt) /i;
 const trailingValidityConnector =
   /^,?\s*(?:(?:ja|sekä|och|samt) )?(?:(?:se|ne|den|de) )?(?=(?:on|ovat) (?:kuitenkin )?(?:väliaikaisesti )?voimassa\b|(?:gäller(?: dock)?|är(?: dock)? (?:temporärt )?i kraft)\b)/i;
 
-const provisionOpenerFin = /^(?:(?:Tämän )?(?:lain|asetuksen)|Sen) /i;
+const provisionOpenerFin =
+  /^(?:(?:Lakiin|Asetukseen) väliaikaisesti (?:lisätty|lisätyt|muutettu|muutetut)|(?:Tämän )?(?:lain|asetuksen)|Sen) /i;
 const provisionOpenerSwe =
-  /^(?:(?:Bestämmelserna|Bestämmelsen) i |(?:Denna )?(?:lags|lagens|förordnings|förordningens) |Lagens |Förordningens )/i;
+  /^(?:(?:Den|De) till (?:lagen|förordningen) temporärt (?:fogade|ändrade) |(?:Bestämmelserna|Bestämmelsen) i |(?:Denna )?(?:lags|lagens|förordnings|förordningens) |Lagens |Förordningens )/i;
 const provisionTrailerSwe = / i denna (?:lag|förordning)$/i;
 const provisionListSeparator = /\s*,\s*| (?:ja|sekä|och|samt) /i;
 const chapterItemPrefix = new RegExp(String.raw`^(${provisionIdentifier}) (?:luvun|kap\.?) `, 'i');
+const wholeChapterItem = new RegExp(
+  String.raw`^(${provisionIdentifier}) (?:luku|luvun|kap\.?)$`,
+  'i',
+);
+const sectionRangeItem = /^([1-9]\d*)\s*[–-]\s*([1-9]\d*)\s*§(?::n)?$/i;
+const suffixedSectionRangeItem =
+  /^([1-9]\d*)\s*([a-z])\s*[–-]\s*(?:([1-9]\d*)\s*)?([a-z])\s*§(?::n)?$/i;
 const sectionSubsectionItem = new RegExp(
-  String.raw`^(${provisionIdentifier})\s*§(?::n)? ([1-9]\d*)(?: (momentti|mom\.?))?$`,
+  String.raw`^(${provisionIdentifier})\s*§(?::n)? ([1-9]\d*)(?: (momentti|momentin|mom\.?))?$`,
+  'i',
+);
+const sectionSubsectionWithItem = new RegExp(
+  String.raw`^(${provisionIdentifier})\s*§(?::n)? ([1-9]\d*) (?:momentin|mom\.?) ([1-9]\d*(?:\s*[–-]\s*[1-9]\d*)?)(?: (kohta|kohdat|kohdan|kohtien|punkt|punkten|punkterna))?$`,
+  'i',
+);
+const sectionWithItem = new RegExp(
+  String.raw`^(${provisionIdentifier})\s*§(?::n)? ([1-9]\d*(?:\s*[–-]\s*[1-9]\d*)?) (?:kohta|kohdat|kohdan|kohtien|punkt|punkten|punkterna)$`,
   'i',
 );
 const bareSectionItem = new RegExp(`^(${provisionIdentifier})$`, 'i');
 const bareSubsecItem = /^([1-9]\d*)$/;
-const closingSubsecItem = /^([1-9]\d*) (?:momentti|mom\.?)$/i;
+const closingSubsecItem = /^([1-9]\d*) (?:momentti|momentin|mom\.?)$/i;
+const closingItemToken =
+  /^([1-9]\d*(?:\s*[–-]\s*[1-9]\d*)?) (?:kohta|kohdat|kohdan|kohtien|punkt|punkten|punkterna)$/i;
+const partQualifiedScope = /\b(?:[IVX]+\s+(?:osan|osa|avd\.?)|\d+\s+osan)\b/u;
+const finObligationSubject = new RegExp(
+  String.raw`^(?:(?:Tämän )?(?:lain|asetuksen)|Sen)\s+(?:(?<chp>${provisionIdentifier})\s+luvun\s+)?(?<sec>${provisionIdentifier})\s*§:ssä(?:\s+(?<subsec>[1-9]\d*)\s+momentissa)?\s+(?:säädetty|tarkoitettu)\b[^.!?]{0,160}\b(?:velvollisuus|oikeus|vaatimus|kielto|rajoitus|menettely)\b[^.!?]{0,120}$`,
+  'iu',
+);
+const sweObligationSubject = new RegExp(
+  String.raw`^(?:Den|Det)\s+(?:skyldighet|rätt|krav|förbud|begränsning|förfarande)\b[^.!?]{0,160}\benligt\s+(?:(?<chp>${provisionIdentifier})\s+kap\.?\s+)?(?<sec>${provisionIdentifier})\s*§(?:\s+(?<subsec>[1-9]\d*)\s+mom\.?)?(?:\s+i\s+denna\s+(?:lag|förordning))?$`,
+  'iu',
+);
+const annexWordPattern =
+  /(?<![\p{L}\d])(?:(?<finSg>liit(?:e|että|t(?:een|eeseen|eessä|eestä|eellä|eeltä|eelle)))|(?<finPl>liitt(?:eet|eiden|eitten|eitä|eisiin|eissä|eistä|eillä|eiltä|eille))|(?<sweSg>bilag(?:a|an|as|ans))|(?<swePl>bilag(?:or|orna|ors|ornas)))(?![\p{L}\d])/giu;
+const annexTokenSticky = /[1-9]\d*(?:\.\d+)*[a-z]?(?=$|[\s.,:;–—-])/iuy;
+const annexRangeDashSticky = /[ \t]*[-–—][ \t]*/uy;
+const annexListSepSticky = /(?:[ \t]*,[ \t]*|[ \t]+(?:ja|sekä|och|samt)[ \t]+)/iuy;
+const annexFailClosedTrailerSticky =
+  /(?:[ \t]+(?:tai|eller|ym|jne|etc|osv)(?![\p{L}\d])|[ \t]+m\.?[ \t]*fl\.?(?![\p{L}\d])|[ \t]*[-–—])/iuy;
+const plainPositiveInteger = /^[1-9]\d*$/;
+const maxAnnexRangeSpan = 50;
+const nonAnnexProvisionWord = /§|\b(?:luku|luvun|kap\.?|osa|osan|avd\.?)\b/iu;
+const finSeparateDeferralSubject = /^(.*)\bvoimaantulosta\s+säädetään\b/iu;
+const sweSeparateDeferralSubject =
+  /^(?:Bestämmelser\s+)?om\s+ikraftträdandet?\s+av\s+(.+?)\s+(?:föreskrivs|utfärdas|bestäms|stadgas|fastställs)\b/iu;
 
-function parseWholeSectionRange(text: string, start: number, end: number): string | undefined {
+function parseWholeSectionRange(
+  text: string,
+  start: number,
+  end: number,
+  allowGenitive = false,
+): string | undefined {
   let e = end;
+  if (
+    allowGenitive &&
+    e - start >= 2 &&
+    text.charCodeAt(e - 2) === 58 &&
+    (text.charCodeAt(e - 1) === 110 || text.charCodeAt(e - 1) === 78)
+  ) {
+    e -= 2;
+  }
+  const sectionMarkEnd = e;
   while (e > start && text.charCodeAt(e - 1) === 167) e--;
-  if (e === end || end - e > 2) return undefined;
+  if (e === sectionMarkEnd || sectionMarkEnd - e > 2) return undefined;
   while (e > start && text.charCodeAt(e - 1) === 32) e--;
   if (e === start) return undefined;
   const first = text.charCodeAt(start);
@@ -383,11 +495,15 @@ function normalizeCommencementText(text: string): string {
 
 function splitCommencementStatements(paragraph: string): string[] {
   const normalized = normalizeCommencementText(paragraph);
-  return normalized ? normalized.split(/(?<=[.!?]) (?=[A-ZÅÄÖ])/u) : [];
+  return normalized ? normalized.split(/(?<=[.!?]) (?=\(?[A-ZÅÄÖ])/u) : [];
 }
 
 function commencementStatements(block: Element): string[] {
   return desc(block, 'p').flatMap((paragraph) => splitCommencementStatements(plain(paragraph)));
+}
+
+function commencementEditorialNotes(block: Element): string[] {
+  return desc(block, 'block').flatMap((node) => splitCommencementStatements(plain(node)));
 }
 
 const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
@@ -481,7 +597,12 @@ function realCommencementMatches(normalized: string, lower: string): PredicateMa
 }
 
 function isDecreeCommencement(normalized: string, lower: string): boolean {
-  if (lower.includes('voimaan') && finnishDecree.test(normalized)) return true;
+  if (
+    lower.includes('voimaan') &&
+    (lower.includes('säädetään') || lower.includes('asetuksella')) &&
+    finnishDecree.test(normalized)
+  )
+    return true;
   if (lower.includes('förordning')) {
     for (const match of normalized.matchAll(swedishDecreeOrder)) {
       const start = match.index ?? 0;
@@ -502,6 +623,13 @@ function isDecreeCommencement(normalized: string, lower: string): boolean {
 type ValidityEndMatch = { index: number; end: number; date: string | undefined };
 
 function extractValidityEnds(normalized: string, lower: string): ValidityEndMatch[] {
+  if (
+    normalized.length <= 400 &&
+    ((lower.includes('nojalla') && transitionalInstrumentEndFin.test(normalized)) ||
+      (lower.includes('med stöd av') && transitionalInstrumentEndSwe.test(normalized)))
+  ) {
+    return [];
+  }
   const matches: ValidityEndMatch[] = [];
   if (lower.includes('voimassa')) {
     for (const match of normalized.matchAll(finValidityEndPattern)) {
@@ -531,8 +659,10 @@ function buildSectionIndex(doc: Element): SectionIndex {
   const byChapter = new Map<string, Set<string>>();
   const byChapterSection = new Map<string, Set<string>>();
   const bySection = new Map<string, Set<string>>();
+  const byNumericSection = new Map<number, Set<string>>();
+  const byChapterNumericSection = new Map<string, Set<string>>();
   let hasParts = false;
-  const add = (map: Map<string, Set<string>>, key: string, value: string) => {
+  const add = <K>(map: Map<K, Set<string>>, key: K, value: string) => {
     const set = map.get(key);
     if (set) set.add(value);
     else map.set(key, new Set([value]));
@@ -550,22 +680,62 @@ function buildSectionIndex(doc: Element): SectionIndex {
       if (sec) {
         const secId = normalizeIdentifier(sec);
         add(bySection, secId, path);
+        const numPrefix = /^(\d+)/.exec(secId)?.[1];
         const chp = /(?:^|__)chp_([^_]+)__/iu.exec(path)?.[1];
-        if (chp) add(byChapterSection, `${normalizeIdentifier(chp)}:${secId}`, path);
+        const chpId = chp ? normalizeIdentifier(chp) : undefined;
+        if (chpId) add(byChapterSection, `${chpId}:${secId}`, path);
+        if (numPrefix) {
+          const num = Number(numPrefix);
+          add(byNumericSection, num, secId);
+          if (chpId) add(byChapterNumericSection, `${chpId}:${num}`, secId);
+        }
       }
     }
     for (const child of children(node)) visit(child);
   };
   if (body) visit(body);
-  return { hasParts, byChapter, byChapterSection, bySection };
+  let hasDuplicateSections = false;
+  for (const paths of bySection.values()) {
+    if (paths.size > 1) {
+      hasDuplicateSections = true;
+      break;
+    }
+  }
+  return {
+    hasParts,
+    hasDuplicateSections,
+    byChapter,
+    byChapterSection,
+    bySection,
+    byNumericSection,
+    byChapterNumericSection,
+  };
 }
 
-function resolveScopedPath(
+/** Return resolved path string, `null` when absent-but-unambiguous, or `undefined` when ambiguous. */
+function resolveChapterPath(
+  chapter: string,
+  index: SectionIndex | undefined,
+): string | null | undefined {
+  if (!index) return `chp_${chapter}`;
+  const chapters = index.byChapter.get(chapter);
+  if (chapters && chapters.size > 1) return undefined;
+  if (chapters && chapters.size === 1) {
+    return chapters.values().next().value;
+  }
+  if (!index.hasParts && index.byChapter.size > 0) {
+    return `chp_${chapter}`;
+  }
+  return index.hasParts ? undefined : null;
+}
+
+/** Return resolved path string, `null` when absent-but-unambiguous, or `undefined` when ambiguous. */
+function resolveScopedTarget(
   chapter: string | undefined,
   section: string,
   subsection: number | undefined,
   index: SectionIndex | undefined,
-): string | undefined {
+): string | null | undefined {
   let sectionPath: string | undefined;
   if (!index) {
     if (!chapter) return undefined;
@@ -577,6 +747,7 @@ function resolveScopedPath(
       sectionPath = exact.values().next().value;
     } else {
       const chapters = index.byChapter.get(chapter);
+      if (chapters && chapters.size > 1) return undefined;
       if (chapters && chapters.size === 1) {
         const chpPath = chapters.values().next().value;
         sectionPath = chpPath ? `${chpPath}__sec_${section}` : undefined;
@@ -587,27 +758,53 @@ function resolveScopedPath(
       ) {
         sectionPath = `chp_${chapter}__sec_${section}`;
       } else {
-        return undefined;
+        return index.hasParts ? undefined : null;
       }
     }
   } else {
     const matches = index.bySection.get(section);
-    if (matches?.size !== 1) return undefined;
-    sectionPath = matches.values().next().value;
+    if (matches && matches.size > 1) return undefined;
+    if (matches && matches.size === 1) {
+      sectionPath = matches.values().next().value;
+    } else {
+      return index.hasDuplicateSections ? undefined : null;
+    }
   }
   if (!sectionPath) return undefined;
   return subsection !== undefined ? `${sectionPath}__subsec_${subsection}` : sectionPath;
 }
 
+type ScopeHandlers = {
+  onChapter: (chapter: string) => boolean;
+  onSection: (
+    chapter: string | undefined,
+    section: string,
+    subsection: number | undefined,
+    isItem: boolean,
+  ) => boolean;
+};
+
 const hasConjunctionSeparator = / (?:ja|sekä|och|samt) /i;
+const maxSectionRangeSpan = 100;
+
+function hasPartQualifiedScope(text: string): boolean {
+  return (
+    (text.includes('osa') ||
+      text.includes('avd') ||
+      text.includes('OSA') ||
+      text.includes('AVD')) &&
+    partQualifiedScope.test(text)
+  );
+}
 
 function parseProvisionScope(
   subject: string,
   index: SectionIndex | undefined,
-  onPath: (path: string) => boolean,
+  handlers: ScopeHandlers,
+  options: { allowGenitive?: boolean; allowUnresolvedShapes?: boolean } = {},
 ): boolean {
   let stripped = subject.trim();
-  if (!stripped) return false;
+  if (!stripped || hasPartQualifiedScope(stripped)) return false;
   const firstCode = stripped.charCodeAt(0);
   if (firstCode < 48 || firstCode > 57) {
     stripped = stripped.replace(provisionOpenerFin, '').replace(provisionOpenerSwe, '').trim();
@@ -617,16 +814,72 @@ function parseProvisionScope(
   }
   if (!stripped) return false;
 
+  const allowGenitive = Boolean(options.allowGenitive);
+  const allowUnresolvedShapes = Boolean(options.allowUnresolvedShapes);
   let chapter: string | undefined;
   const pendingSections: { chapter: string | undefined; section: string }[] = [];
   let pendingSubsecOwner: { chapter: string | undefined; section: string } | undefined;
   const pendingSubsecs: number[] = [];
+  let pendingItemOwner:
+    | { chapter: string | undefined; section: string; subsection?: number | undefined }
+    | undefined;
   let emitted = 0;
+  let lastFastChapter: string | undefined;
+  let lastFastSection: string | undefined;
 
-  const emit = (itemChapter: string | undefined, section: string, subsection?: number): boolean => {
-    const path = resolveScopedPath(itemChapter, section, subsection, index);
-    if (!path || !onPath(path)) return false;
+  const emitChapter = (itemChapter: string): boolean => {
+    lastFastSection = undefined;
+    if (!handlers.onChapter(itemChapter)) return false;
     emitted++;
+    return true;
+  };
+
+  const emitSection = (
+    itemChapter: string | undefined,
+    section: string,
+    subsection?: number,
+    isItem = false,
+  ): boolean => {
+    if (!handlers.onSection(itemChapter, section, subsection, isItem)) return false;
+    emitted++;
+    return true;
+  };
+
+  const flushPendingSections = (): boolean => {
+    for (const pending of pendingSections) {
+      if (!emitSection(pending.chapter, pending.section)) return false;
+    }
+    pendingSections.length = 0;
+    return true;
+  };
+
+  const emitNumericRange = (
+    itemChapter: string | undefined,
+    startNum: number,
+    endNum: number,
+  ): boolean => {
+    if (
+      !Number.isSafeInteger(startNum) ||
+      !Number.isSafeInteger(endNum) ||
+      startNum < 1 ||
+      endNum < startNum ||
+      endNum - startNum > maxSectionRangeSpan
+    )
+      return false;
+    for (let n = startNum; n <= endNum; n++) {
+      if (!emitSection(itemChapter, String(n))) return false;
+      if (n < endNum && index) {
+        const suffixed = itemChapter
+          ? index.byChapterNumericSection.get(`${itemChapter}:${n}`)
+          : index.byNumericSection.get(n);
+        if (suffixed) {
+          const base = String(n);
+          for (const secId of suffixed) {
+            if (secId !== base && !emitSection(itemChapter, secId)) return false;
+          }
+        }
+      }
+    }
     return true;
   };
 
@@ -637,6 +890,28 @@ function parseProvisionScope(
     while (end > start && text.charCodeAt(end - 1) === 32) end--;
     if (start >= end) return false;
 
+    // Strip Swedish repeated preposition `i ` on subsequent segments (e.g. `samt i 17 och 262 a §`).
+    if (
+      end - start >= 3 &&
+      (text.charCodeAt(start) === 105 || text.charCodeAt(start) === 73) &&
+      text.charCodeAt(start + 1) === 32 &&
+      text.charCodeAt(start + 2) >= 49 &&
+      text.charCodeAt(start + 2) <= 57
+    ) {
+      start += 2;
+    }
+
+    if (pendingItemOwner) {
+      const part = text.slice(start, end);
+      if (closingItemToken.test(part)) {
+        const owner = pendingItemOwner;
+        pendingItemOwner = undefined;
+        return emitSection(owner.chapter, owner.section, owner.subsection, true);
+      }
+      if (bareSubsecItem.test(part)) return true;
+      return false;
+    }
+
     if (pendingSubsecOwner) {
       const part = text.slice(start, end);
       const closing = closingSubsecItem.exec(part);
@@ -645,12 +920,18 @@ function parseProvisionScope(
         if (!Number.isSafeInteger(num)) return false;
         pendingSubsecs.push(num);
         for (const subsection of pendingSubsecs) {
-          if (!emit(pendingSubsecOwner.chapter, pendingSubsecOwner.section, subsection))
+          if (!emitSection(pendingSubsecOwner.chapter, pendingSubsecOwner.section, subsection))
             return false;
         }
         pendingSubsecOwner = undefined;
         pendingSubsecs.length = 0;
         return true;
+      }
+      if (allowUnresolvedShapes && closingItemToken.test(part)) {
+        const owner = pendingSubsecOwner;
+        pendingSubsecOwner = undefined;
+        pendingSubsecs.length = 0;
+        return emitSection(owner.chapter, owner.section, undefined, true);
       }
       const bare = bareSubsecItem.exec(part);
       if (bare?.[1]) {
@@ -666,11 +947,11 @@ function parseProvisionScope(
     if (text.charCodeAt(end - 1) === 167 && end - start <= 10) {
       const fastSection = parseWholeSectionRange(text, start, end);
       if (fastSection) {
-        for (const pending of pendingSections) {
-          if (!emit(pending.chapter, pending.section)) return false;
-        }
-        pendingSections.length = 0;
-        return emit(chapter, fastSection);
+        if (pendingSections.length > 0 && !flushPendingSections()) return false;
+        if (fastSection === lastFastSection && chapter === lastFastChapter) return true;
+        lastFastChapter = chapter;
+        lastFastSection = fastSection;
+        return emitSection(chapter, fastSection);
       }
     }
 
@@ -683,24 +964,81 @@ function parseProvisionScope(
     }
     const rest = chpMatch ? part.slice(chpMatch[0].length).trim() : part;
 
-    if (rest.charCodeAt(rest.length - 1) === 167) {
-      const section = parseWholeSectionRange(rest, 0, rest.length);
-      if (!section) return false;
-      for (const pending of pendingSections) {
-        if (!emit(pending.chapter, pending.section)) return false;
+    if (allowUnresolvedShapes && !chpMatch) {
+      const wholeChp = wholeChapterItem.exec(rest);
+      if (wholeChp?.[1]) {
+        if (pendingSections.length > 0) return false;
+        const chpId = fastNormalizeId(wholeChp[1]);
+        chapter = chpId;
+        return emitChapter(chpId);
       }
-      pendingSections.length = 0;
-      return emit(chapter, section);
+    }
+
+    const lastChar = rest.charCodeAt(rest.length - 1);
+    const endsWithSectionOrGenitive =
+      lastChar === 167 ||
+      (allowGenitive &&
+        rest.length >= 3 &&
+        rest.charCodeAt(rest.length - 3) === 167 &&
+        rest.charCodeAt(rest.length - 2) === 58 &&
+        (lastChar === 110 || lastChar === 78));
+
+    if (endsWithSectionOrGenitive) {
+      const section = parseWholeSectionRange(rest, 0, rest.length, allowGenitive);
+      if (section) {
+        if (!flushPendingSections()) return false;
+        return emitSection(chapter, section);
+      }
+      if (allowUnresolvedShapes) {
+        const numRange = sectionRangeItem.exec(rest);
+        if (numRange?.[1] && numRange[2]) {
+          if (!flushPendingSections()) return false;
+          return emitNumericRange(chapter, Number(numRange[1]), Number(numRange[2]));
+        }
+        const sufRange = suffixedSectionRangeItem.exec(rest);
+        if (sufRange?.[1] && sufRange[2] && sufRange[4]) {
+          if (sufRange[3] && sufRange[3] !== sufRange[1]) return false;
+          const fromCode = sufRange[2].toLowerCase().charCodeAt(0);
+          const toCode = sufRange[4].toLowerCase().charCodeAt(0);
+          if (toCode < fromCode) return false;
+          if (!flushPendingSections()) return false;
+          for (let code = fromCode; code <= toCode; code++) {
+            if (!emitSection(chapter, `${sufRange[1]}${String.fromCharCode(code)}`)) return false;
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (allowUnresolvedShapes) {
+      const subItemMatch = sectionSubsectionWithItem.exec(rest);
+      if (subItemMatch?.[1] && subItemMatch[2]) {
+        if (!flushPendingSections()) return false;
+        const section = fastNormalizeId(subItemMatch[1]);
+        const subsection = Number(subItemMatch[2]);
+        if (!Number.isSafeInteger(subsection)) return false;
+        if (subItemMatch[4]) {
+          return emitSection(chapter, section, subsection, true);
+        }
+        pendingItemOwner = { chapter, section, subsection };
+        return true;
+      }
+      const secItemMatch = sectionWithItem.exec(rest);
+      if (secItemMatch?.[1]) {
+        if (!flushPendingSections()) return false;
+        return emitSection(chapter, fastNormalizeId(secItemMatch[1]), undefined, true);
+      }
     }
 
     const subsecMatch = sectionSubsectionItem.exec(rest);
     if (subsecMatch?.[1] && subsecMatch[2]) {
-      if (pendingSections.length > 0) return false;
+      if (!flushPendingSections()) return false;
       const section = fastNormalizeId(subsecMatch[1]);
       const subsection = Number(subsecMatch[2]);
       if (!Number.isSafeInteger(subsection)) return false;
       if (subsecMatch[3]) {
-        return emit(chapter, section, subsection);
+        return emitSection(chapter, section, subsection);
       }
       pendingSubsecOwner = { chapter, section };
       pendingSubsecs.push(subsection);
@@ -733,11 +1071,211 @@ function parseProvisionScope(
     }
   }
 
-  return pendingSections.length === 0 && pendingSubsecOwner === undefined && emitted > 0;
+  return (
+    pendingSections.length === 0 &&
+    pendingSubsecOwner === undefined &&
+    pendingItemOwner === undefined &&
+    emitted > 0
+  );
+}
+
+function parseExactDate(raw: string): string | undefined {
+  const trimmed = raw.trim().replace(/^den /i, '');
+  if (trimmed.length > 40) return undefined;
+  const matches = extractDateMatches(trimmed);
+  return matches.length === 1 && matches[0]?.index === 0 && matches[0].end === trimmed.length
+    ? matches[0].date
+    : undefined;
+}
+
+function parseWholeActEditorialConfirmation(rawText: string): string | undefined {
+  const trimmed = rawText.trim();
+  if (trimmed.length > 180) return undefined;
+  const unwrapped =
+    trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1).trim() : trimmed;
+  const clean = unwrapped.endsWith('.') ? unwrapped.slice(0, -1).trim() : unwrapped;
+  const m1 = finEditorialConfirm1.exec(clean);
+  if (m1?.[1]) return parseExactDate(m1[1]);
+  const m2 = finEditorialConfirm2.exec(clean);
+  if (m2?.[1]) return parseExactDate(m2[1]);
+  const m3 = sweEditorialConfirm.exec(clean);
+  if (m3?.[1] || m3?.[2]) return parseExactDate(m3[1] ?? m3[2] ?? '');
+  return undefined;
+}
+
+function isWholeActDeferral(statement: AnalyzedStatement): boolean {
+  if (!statement.decree) return false;
+  if (statement.validityEnds.length > 0) return false;
+  if (statement.predicates.length > 1) return false;
+  if (commencementException.test(statement.text)) return false;
+  if (datesFor(statement).length > 0) return false;
+  if (deferralProvisionSignal.test(statement.text)) return false;
+  return wholeActDeferralFin.test(statement.text) || wholeActDeferralSwe.test(statement.text);
+}
+
+function canResolveWholeActDeferral(
+  analyzed: readonly AnalyzedStatement[],
+  editorialNotes: readonly string[],
+  starts: readonly string[],
+  ends: readonly string[],
+): boolean {
+  if (starts.length !== 1 || ends.length > 0) return false;
+  if (!analyzed.some((statement) => statement.decree)) return false;
+  const recordedStart = sourceDate.safeParse(starts[0]).data;
+  if (!recordedStart) return false;
+  let deferralCount = 0;
+  for (const statement of analyzed) {
+    const editorialDate = parseWholeActEditorialConfirmation(statement.text);
+    if (editorialDate) {
+      if (editorialDate !== recordedStart) return false;
+      continue;
+    }
+    if (statement.validityEnds.length > 0) return false;
+    if (statement.predicates.length > 0 || statement.decree) {
+      if (!isWholeActDeferral(statement)) return false;
+      deferralCount++;
+    }
+  }
+  if (deferralCount !== 1) return false;
+  for (const note of editorialNotes) {
+    const editorialDate = parseWholeActEditorialConfirmation(note);
+    if (editorialDate) {
+      if (editorialDate !== recordedStart) return false;
+      continue;
+    }
+    if (editorialCommencementOrRepeal.test(note)) return false;
+  }
+  return true;
+}
+
+function readSticky(pattern: RegExp, text: string, pos: number): RegExpExecArray | null {
+  pattern.lastIndex = pos;
+  return pattern.exec(text);
+}
+
+/**
+ * Parse every annex number (including lists and contiguous integer ranges) following each
+ * Finnish/Swedish annex word in a fallback subject, returning `undefined` (fail closed) on
+ * any unbounded, non-integer-range, oversized-range, or incomplete plural reference.
+ */
+function parseAnnexScopes(subject: string): string[] | undefined {
+  const words = [...subject.matchAll(annexWordPattern)];
+  if (!words.length) return undefined;
+  const numbers: string[] = [];
+
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w];
+    if (!word || word.index === undefined) return undefined;
+    const isPlural = Boolean(word.groups?.finPl || word.groups?.swePl);
+    const nextWordIndex = words[w + 1]?.index;
+
+    let pos = word.index + word[0].length;
+    const wsStart = pos;
+    while (pos < subject.length && subject.charCodeAt(pos) === 32) pos++;
+    if (pos === wsStart) return undefined;
+
+    let countForWord = 0;
+    for (;;) {
+      const tokMatch = readSticky(annexTokenSticky, subject, pos);
+      if (!tokMatch) return undefined;
+      const startTok = tokMatch[0];
+      pos += startTok.length;
+
+      const dashMatch = readSticky(annexRangeDashSticky, subject, pos);
+      if (dashMatch) {
+        pos += dashMatch[0].length;
+        const endMatch = readSticky(annexTokenSticky, subject, pos);
+        if (!endMatch) return undefined;
+        const endTok = endMatch[0];
+        if (!plainPositiveInteger.test(startTok) || !plainPositiveInteger.test(endTok)) {
+          return undefined;
+        }
+        const startNum = Number(startTok);
+        const endNum = Number(endTok);
+        if (endNum < startNum || endNum - startNum > maxAnnexRangeSpan) return undefined;
+        pos += endTok.length;
+        for (let n = startNum; n <= endNum; n++) {
+          numbers.push(String(n));
+          countForWord++;
+        }
+      } else {
+        numbers.push(startTok.toLowerCase());
+        countForWord++;
+      }
+
+      const sepMatch = readSticky(annexListSepSticky, subject, pos);
+      if (sepMatch) {
+        const afterSep = pos + sepMatch[0].length;
+        if (nextWordIndex !== undefined && afterSep === nextWordIndex) {
+          break;
+        }
+        if (readSticky(annexTokenSticky, subject, afterSep)) {
+          pos = afterSep;
+          continue;
+        }
+        return undefined;
+      }
+
+      if (readSticky(annexFailClosedTrailerSticky, subject, pos)) {
+        return undefined;
+      }
+      break;
+    }
+
+    if (isPlural && countForWord < 2) return undefined;
+  }
+
+  return numbers.length > 0 ? numbers : undefined;
+}
+
+function parseFallbackUnresolvedSubject(
+  rawSubject: string,
+  index: SectionIndex | undefined,
+  addUnresolved: (scope: UnresolvedScope) => void,
+): boolean {
+  const subject = rawSubject.trim();
+  if (!subject || subject.length > 400 || hasPartQualifiedScope(subject)) return false;
+
+  // 1. Obligation-scoped prose subject naming a single provision (e.g. 746/2012 163/2024 FIN + SWE).
+  if (subject.includes('§')) {
+    const firstSec = subject.indexOf('§');
+    if (subject.indexOf('§', firstSec + 1) === -1) {
+      const obligation = finObligationSubject.exec(subject) ?? sweObligationSubject.exec(subject);
+      if (obligation?.groups?.sec) {
+        const chapter = obligation.groups.chp ? fastNormalizeId(obligation.groups.chp) : undefined;
+        const section = fastNormalizeId(obligation.groups.sec);
+        const subsection = obligation.groups.subsec ? Number(obligation.groups.subsec) : undefined;
+        const resolved = resolveScopedTarget(chapter, section, subsection, index);
+        if (resolved === undefined) return false;
+        addUnresolved({
+          kind: 'section',
+          ...(chapter !== undefined && { chapter }),
+          section,
+          ...(subsection !== undefined && { subsection }),
+          ...(resolved !== null && { path: resolved }),
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 2. Annex-scoped subject (e.g. 729/2018 556/2023 FIN + SWE, 1022/2006 1308/2015 FIN + SWE).
+  if (nonAnnexProvisionWord.test(subject)) return false;
+  const lower = subject.toLowerCase();
+  if (!lower.includes('liit') && !lower.includes('bilag')) return false;
+
+  const annexNumbers = parseAnnexScopes(subject);
+  if (!annexNumbers) return false;
+  for (const number of annexNumbers) {
+    addUnresolved({ kind: 'annex', number });
+  }
+  return true;
 }
 
 function stripTrailingActCitations(statement: string): string {
-  return statement.replace(trailingActCitations, '').trim();
+  const trimmed = statement.trim();
+  return trimmed.endsWith(')') ? trimmed.replace(trailingActCitations, '').trim() : trimmed;
 }
 
 function skipSpaces(text: string, offset: number): number {
@@ -752,6 +1290,7 @@ type AnalyzedStatement = {
   decree: boolean;
   validityEnds: ValidityEndMatch[];
   dates?: DateMatch[] | undefined;
+  startDates?: string[] | undefined;
 };
 
 function analyzeStatements(statements: readonly string[]): AnalyzedStatement[] {
@@ -771,13 +1310,105 @@ function datesFor(analyzed: AnalyzedStatement): DateMatch[] {
   return analyzed.dates;
 }
 
+/** Linear two-pointer extraction of real calendar start dates in one commencement statement. */
+function startDatesForStatement(statement: AnalyzedStatement): string[] {
+  if (statement.startDates) return statement.startDates;
+  if (!statement.predicates.length || parseWholeActEditorialConfirmation(statement.text)) {
+    statement.startDates = [];
+    return statement.startDates;
+  }
+  const dates = datesFor(statement);
+  if (!dates.length) {
+    statement.startDates = [];
+    return statement.startDates;
+  }
+
+  const stopIndices: number[] = [];
+  for (const match of statement.text.matchAll(nonStartClauseBoundary)) {
+    if (match.index !== undefined) stopIndices.push(match.index);
+  }
+
+  const predicates = statement.predicates;
+  const validityEnds = statement.validityEnds;
+  let pIdx = 0;
+  let lastPredStart = -1;
+  let lastPredEnd = -1;
+  let veIdx = 0;
+  let lastVeIndex = -1;
+  let stopIdx = 0;
+  let lastStopIndex = -1;
+  const result: string[] = [];
+
+  for (const d of dates) {
+    while (pIdx < predicates.length && (predicates[pIdx]?.index ?? 0) <= d.index) {
+      lastPredStart = predicates[pIdx]?.index ?? lastPredStart;
+      lastPredEnd = predicates[pIdx]?.end ?? lastPredEnd;
+      pIdx++;
+    }
+    while (veIdx < validityEnds.length && (validityEnds[veIdx]?.index ?? 0) <= d.index) {
+      lastVeIndex = validityEnds[veIdx]?.index ?? lastVeIndex;
+      veIdx++;
+    }
+    while (stopIdx < stopIndices.length && (stopIndices[stopIdx] ?? 0) < d.index) {
+      lastStopIndex = stopIndices[stopIdx] ?? lastStopIndex;
+      stopIdx++;
+    }
+    if (lastPredStart < 0) continue;
+    if (
+      d.end <= lastPredEnd &&
+      !insidePredicateClosing.test(statement.text.slice(d.end, lastPredEnd))
+    ) {
+      continue;
+    }
+    const prevVe = veIdx > 0 ? validityEnds[veIdx - 1] : undefined;
+    if (prevVe && d.index >= prevVe.index && d.end <= prevVe.end) continue;
+    if (lastVeIndex >= lastPredStart) continue;
+    if (lastStopIndex >= lastPredStart) continue;
+    result.push(d.date);
+  }
+  statement.startDates = result;
+  return result;
+}
+
+function otherStartsFromAnalyzed(
+  analyzed: readonly AnalyzedStatement[],
+  starts: readonly string[],
+): string[] | undefined {
+  const recorded = new Set(starts);
+  const extra = new Set<string>();
+  for (const statement of analyzed) {
+    for (const date of startDatesForStatement(statement)) {
+      if (!recorded.has(date)) extra.add(date);
+    }
+  }
+  return extra.size ? [...extra].sort() : undefined;
+}
+
+type ScopedRecorder = {
+  recordChapter: (
+    chapter: string,
+    date: string,
+    end: string | undefined,
+    fromEndOnly: boolean,
+  ) => boolean;
+  recordSection: (
+    chapter: string | undefined,
+    section: string,
+    subsection: number | undefined,
+    isItem: boolean,
+    date: string,
+    end: string | undefined,
+    fromEndOnly: boolean,
+  ) => boolean;
+};
+
 function parseScopedStartClauses(
   clauseText: string,
   predicates: readonly PredicateMatch[],
   dates: readonly DateMatch[],
   ends: readonly ValidityEndMatch[],
   index: SectionIndex | undefined,
-  record: (path: string, date: string, end: string | undefined, fromEndOnly: boolean) => boolean,
+  recorder: ScopedRecorder,
 ): boolean {
   const hasApplication = /sovelletaan|tillämpas/i.test(clauseText);
   let offset = skipSpaces(clauseText, 0);
@@ -856,8 +1487,15 @@ function parseScopedStartClauses(
       }
     }
 
-    const scopeOk = parseProvisionScope(subject, index, (path) =>
-      record(path, startDate, endDate, false),
+    const scopeOk = parseProvisionScope(
+      subject,
+      index,
+      {
+        onChapter: (chp) => recorder.recordChapter(chp, startDate, endDate, false),
+        onSection: (chp, sec, subsec, isItem) =>
+          recorder.recordSection(chp, sec, subsec, isItem, startDate, endDate, false),
+      },
+      { allowUnresolvedShapes: true },
     );
     if (!scopeOk) return false;
     matchedAny = true;
@@ -880,7 +1518,7 @@ function parseScopedEndClauses(
   explicitEnds: readonly ValidityEndMatch[],
   generalDate: string,
   index: SectionIndex | undefined,
-  record: (path: string, date: string, end: string | undefined, fromEndOnly: boolean) => boolean,
+  recorder: ScopedRecorder,
 ): boolean {
   const hasApplication = /sovelletaan|tillämpas/i.test(clauseText);
   let elidedEnds: ValidityEndMatch[] | undefined;
@@ -925,8 +1563,15 @@ function parseScopedEndClauses(
     }
 
     if (!endDate) return false;
-    const scopeOk = parseProvisionScope(subject, index, (path) =>
-      record(path, generalDate, endDate, true),
+    const scopeOk = parseProvisionScope(
+      subject,
+      index,
+      {
+        onChapter: (chp) => recorder.recordChapter(chp, generalDate, endDate, true),
+        onSection: (chp, sec, subsec, isItem) =>
+          recorder.recordSection(chp, sec, subsec, isItem, generalDate, endDate, true),
+      },
+      { allowUnresolvedShapes: true },
     );
     if (!scopeOk) return false;
     matchedAny = true;
@@ -966,19 +1611,43 @@ export function hasScopedCommencement(block: Element): boolean {
   return hasScopedCommencementAnalyzed(analyzeStatements(commencementStatements(block)));
 }
 
-function scopedDatesFromAnalyzed(
+type ScopedAnalysis = {
+  scoped_dates?: ScopedDate[] | undefined;
+  unresolved_scopes?: UnresolvedScope[] | undefined;
+};
+
+function unresolvedScopeKey(scope: UnresolvedScope): string {
+  if (scope.kind === 'annex') return `annex:${scope.number ?? ''}`;
+  if (scope.kind === 'chapter') return `chp:${scope.chapter}:${scope.path ?? ''}`;
+  return `sec:${scope.chapter ?? ''}:${scope.section}:${scope.subsection ?? ''}:${scope.path ?? ''}`;
+}
+
+function scopedAnalysisFromAnalyzed(
   analyzed: readonly AnalyzedStatement[],
   index: SectionIndex | undefined,
-): ScopedDate[] | undefined {
-  if (analyzed.some((statement) => statement.decree)) return undefined;
+): ScopedAnalysis | undefined {
   const relevant = analyzed.filter(
-    (statement) => statement.predicates.length > 0 || statement.validityEnds.length > 0,
+    (statement) =>
+      statement.predicates.length > 0 || statement.validityEnds.length > 0 || statement.decree,
   );
   if (relevant.length < 2) return undefined;
-  const [general, ...exceptions] = relevant;
+
+  let generalIndex = -1;
+  for (let i = 0; i < relevant.length; i++) {
+    const stmt = relevant[i];
+    if (!stmt) continue;
+    const isGeneral =
+      (i === 0 && generalStatementOpener.test(stmt.text)) || generalRestOpener.test(stmt.text);
+    if (!isGeneral) continue;
+    if (generalIndex !== -1) return undefined;
+    generalIndex = i;
+  }
+  if (generalIndex === -1) return undefined;
+
+  const general = relevant[generalIndex];
   if (
     !general ||
-    !generalStatementOpener.test(general.text) ||
+    general.decree ||
     commencementException.test(general.text) ||
     general.predicates.length !== 1 ||
     general.validityEnds.length > 0
@@ -989,13 +1658,53 @@ function scopedDatesFromAnalyzed(
   const generalDate = generalDates[0]?.date;
   if (!generalDate || generalDates.length !== 1) return undefined;
 
+  const exceptions = relevant.filter((_, i) => i !== generalIndex);
+
   const byPath = new Map<string, ScopedDate>();
-  const record = (
+  const unresolvedByKey = new Map<string, UnresolvedScope>();
+  const unresolvedPaths = new Set<string>();
+
+  const addUnresolved = (scope: UnresolvedScope) => {
+    const key = unresolvedScopeKey(scope);
+    if (!unresolvedByKey.has(key)) unresolvedByKey.set(key, scope);
+    if (scope.kind !== 'annex' && scope.path) {
+      unresolvedPaths.add(scope.path);
+      byPath.delete(scope.path);
+    }
+  };
+
+  const unresolvedHandlers: ScopeHandlers = {
+    onChapter(chapter) {
+      const res = resolveChapterPath(chapter, index);
+      if (res === undefined) return false;
+      addUnresolved({
+        kind: 'chapter',
+        chapter,
+        ...(res !== null && { path: res }),
+      });
+      return true;
+    },
+    onSection(chapter, section, subsection) {
+      const res = resolveScopedTarget(chapter, section, subsection, index);
+      if (res === undefined) return false;
+      addUnresolved({
+        kind: 'section',
+        ...(chapter !== undefined && { chapter }),
+        section,
+        ...(subsection !== undefined && { subsection }),
+        ...(res !== null && { path: res }),
+      });
+      return true;
+    },
+  };
+
+  const recordResolved = (
     path: string,
     date: string,
     end: string | undefined,
     fromEndOnly: boolean,
   ): boolean => {
+    if (unresolvedPaths.has(path)) return true;
     const existing = byPath.get(path);
     if (!existing) {
       if (end && end < date) return false;
@@ -1003,55 +1712,166 @@ function scopedDatesFromAnalyzed(
       return true;
     }
     if (fromEndOnly) {
-      if (end && end < existing.date) return false;
-      if (existing.end && existing.end !== end) return false;
+      if ((end && end < existing.date) || (existing.end && existing.end !== end)) return false;
       existing.end = end;
       return true;
     }
-    if (existing.date !== date) return false;
-    if (end) {
-      if (end < existing.date) return false;
-      if (existing.end && existing.end !== end) return false;
-      existing.end = end;
+    if (
+      existing.date !== date ||
+      (end && (end < existing.date || (existing.end && existing.end !== end)))
+    ) {
+      return false;
     }
+    if (end) existing.end = end;
     return true;
   };
 
+  const scopedRecorder: ScopedRecorder = {
+    recordChapter(chapter, date, end, fromEndOnly) {
+      const path = resolveChapterPath(chapter, index);
+      if (path === undefined) return false;
+      if (path === null) {
+        addUnresolved({ kind: 'chapter', chapter });
+        return true;
+      }
+      if (!recordResolved(path, date, end, fromEndOnly)) {
+        addUnresolved({ kind: 'chapter', chapter, path });
+      }
+      return true;
+    },
+    recordSection(chapter, section, subsection, isItem, date, end, fromEndOnly) {
+      const path = resolveScopedTarget(chapter, section, subsection, index);
+      if (path === undefined) return false;
+      if (isItem || path === null) {
+        const key = `sec:${chapter ?? ''}:${section}:${subsection ?? ''}:${path ?? ''}`;
+        if (!unresolvedByKey.has(key)) {
+          addUnresolved({
+            kind: 'section',
+            ...(chapter !== undefined && { chapter }),
+            section,
+            ...(subsection !== undefined && { subsection }),
+            ...(path !== null && { path }),
+          });
+        }
+        return true;
+      }
+      if (!recordResolved(path, date, end, fromEndOnly)) {
+        const key = `sec:${chapter ?? ''}:${section}:${subsection ?? ''}:${path}`;
+        if (!unresolvedByKey.has(key)) {
+          addUnresolved({
+            kind: 'section',
+            ...(chapter !== undefined && { chapter }),
+            section,
+            ...(subsection !== undefined && { subsection }),
+            path,
+          });
+        }
+      }
+      return true;
+    },
+  };
+
   for (const statement of exceptions) {
-    if (generalStatementOpener.test(statement.text)) return undefined;
+    if (
+      generalStatementOpener.test(statement.text) ||
+      generalRestOpener.test(statement.text) ||
+      generalEndOpener.test(statement.text)
+    )
+      return undefined;
     const clean = stripTrailingActCitations(statement.text)
       .replace(/[.!?]\s*$/u, '')
       .trim();
     const limit = clean.length;
+
+    if (statement.decree) {
+      if (isWholeActDeferral(statement)) return undefined;
+      let subject: string | undefined;
+      if (statement.predicates.length === 1) {
+        const pred = statement.predicates[0];
+        if (!pred || pred.end > limit) return undefined;
+        subject = clean.slice(0, pred.index).trim();
+      } else if (statement.predicates.length === 0) {
+        const finMatch = finSeparateDeferralSubject.exec(clean);
+        const sweMatch = !finMatch ? sweSeparateDeferralSubject.exec(clean) : null;
+        subject = (finMatch?.[1] ?? sweMatch?.[1])?.trim();
+      } else {
+        return undefined;
+      }
+      if (!subject) return undefined;
+      const ok =
+        parseProvisionScope(subject, index, unresolvedHandlers, {
+          allowGenitive: true,
+          allowUnresolvedShapes: true,
+        }) || parseFallbackUnresolvedSubject(subject, index, addUnresolved);
+      if (!ok) return undefined;
+      continue;
+    }
+
     const hasStart = statement.predicates.length > 0;
-    const ok = hasStart
-      ? parseScopedStartClauses(
-          clean,
-          statement.predicates.filter((item) => item.end <= limit),
-          datesFor(statement).filter((item) => item.end <= limit),
-          statement.validityEnds.filter((item) => item.end <= limit),
-          index,
-          record,
-        )
-      : parseScopedEndClauses(
-          clean,
-          statement.validityEnds.filter((item) => item.end <= limit),
-          generalDate,
-          index,
-          record,
-        );
-    if (!ok) return undefined;
+    if (hasStart) {
+      const parsed = parseScopedStartClauses(
+        clean,
+        statement.predicates.filter((item) => item.end <= limit),
+        datesFor(statement).filter((item) => item.end <= limit),
+        statement.validityEnds.filter((item) => item.end <= limit),
+        index,
+        scopedRecorder,
+      );
+      if (parsed) continue;
+      // Fallback for single-predicate undated or obligation/annex-scoped start exceptions.
+      if (statement.predicates.length === 1 && statement.validityEnds.length === 0) {
+        const pred = statement.predicates[0];
+        if (pred && pred.end <= limit) {
+          let subject = clean.slice(0, pred.index).trim();
+          const inv = /^Dock\s+träder\s+/i.exec(clean);
+          if (inv) {
+            const iKraftStart = pred.end - 'i kraft'.length;
+            if (iKraftStart > inv[0].length) {
+              subject = clean.slice(inv[0].length, iKraftStart).trim();
+            }
+          }
+          const ok =
+            parseProvisionScope(subject, index, unresolvedHandlers, {
+              allowGenitive: false,
+              allowUnresolvedShapes: true,
+            }) || parseFallbackUnresolvedSubject(subject, index, addUnresolved);
+          if (ok) continue;
+        }
+      }
+      return undefined;
+    }
+
+    const endParsed = parseScopedEndClauses(
+      clean,
+      statement.validityEnds.filter((item) => item.end <= limit),
+      generalDate,
+      index,
+      scopedRecorder,
+    );
+    if (endParsed) continue;
+    if (statement.validityEnds.length === 1) {
+      const ve = statement.validityEnds[0];
+      if (ve && ve.end <= limit) {
+        const subject = clean.slice(0, ve.index).trim();
+        if (parseFallbackUnresolvedSubject(subject, index, addUnresolved)) continue;
+      }
+    }
+    return undefined;
   }
 
-  return byPath.size ? [...byPath.values()] : undefined;
+  if (!byPath.size && !unresolvedByKey.size) return undefined;
+  return {
+    ...(byPath.size ? { scoped_dates: [...byPath.values()] } : {}),
+    ...(unresolvedByKey.size ? { unresolved_scopes: [...unresolvedByKey.values()] } : {}),
+  };
 }
 
 /** Resolve per-provision commencement exceptions and temporary end dates against `doc`'s paths. */
 export function scopedDates(block: Element, doc?: Element): ScopedDate[] | undefined {
-  return scopedDatesFromAnalyzed(
+  return scopedAnalysisFromAnalyzed(
     analyzeStatements(commencementStatements(block)),
     doc ? buildSectionIndex(doc) : undefined,
-  );
+  )?.scoped_dates;
 }
 
 function settledDateFromAnalyzed(
@@ -1067,10 +1887,11 @@ function settledDateFromAnalyzed(
   let sawCommencement = false;
   for (const statement of analyzed) {
     if (!statement.predicates.length) continue;
+    if (parseWholeActEditorialConfirmation(statement.text)) continue;
     sawCommencement = true;
-    const dates = datesFor(statement);
+    const dates = startDatesForStatement(statement);
     if (dates.length < statement.predicates.length) return undefined;
-    for (const { date } of dates) {
+    for (const date of dates) {
       if (!latest || date > latest) latest = date;
     }
   }
@@ -1100,12 +1921,17 @@ export function analyzeCommencementParagraphs(
   paragraphs: readonly string[],
   starts: readonly string[] = [],
   ends: readonly string[] = [],
+  editorialNotes: readonly string[] = [],
 ) {
   const analyzed = analyzeStatements(paragraphs.flatMap(splitCommencementStatements));
+  const resolvedWholeAct = canResolveWholeActDeferral(analyzed, editorialNotes, starts, ends);
+  const analysis = resolvedWholeAct ? undefined : scopedAnalysisFromAnalyzed(analyzed, undefined);
   return {
-    scoped: hasScopedCommencementAnalyzed(analyzed),
-    scoped_dates: scopedDatesFromAnalyzed(analyzed, undefined),
+    scoped: resolvedWholeAct ? false : hasScopedCommencementAnalyzed(analyzed),
+    scoped_dates: analysis?.scoped_dates,
+    unresolved_scopes: analysis?.unresolved_scopes,
     settled_from: settledDateFromAnalyzed(analyzed, starts, ends),
+    other_starts: otherStartsFromAnalyzed(analyzed, starts),
   };
 }
 
@@ -1129,15 +1955,21 @@ export function amendmentRows(doc: Element): Map<string, AmendmentRow> {
       block,
     ]),
   );
-  const blockAnalyzed = new Map<string, AnalyzedStatement[]>();
+  const blockAnalyzed = new Map<
+    string,
+    { statements: AnalyzedStatement[]; editorialNotes: string[] }
+  >();
   const analyzedFor = (label: string, block: Element | undefined) => {
     if (!block) return;
-    let analyzed = blockAnalyzed.get(label);
-    if (!analyzed) {
-      analyzed = analyzeStatements(commencementStatements(block));
-      blockAnalyzed.set(label, analyzed);
+    let cached = blockAnalyzed.get(label);
+    if (!cached) {
+      cached = {
+        statements: analyzeStatements(commencementStatements(block)),
+        editorialNotes: commencementEditorialNotes(block),
+      };
+      blockAnalyzed.set(label, cached);
     }
-    return analyzed;
+    return cached;
   };
   const rows = new Map<string, AmendmentRow>();
   for (const node of children(amendedBy, 'statuteReference')) {
@@ -1147,7 +1979,7 @@ export function amendmentRows(doc: Element): Map<string, AmendmentRow> {
     if (!id?.[1] || !id[2] || !actUri) continue;
     const label = `${id[1]}${id[2].padStart(4, '0')}`;
     const block = blocks.get(label);
-    const analyzed = analyzedFor(label, block);
+    analyzedFor(label, block);
     const row = rows.get(label) ?? {
       act: plain(ref) || actNumber(label),
       uri: actUri,
@@ -1156,8 +1988,7 @@ export function amendmentRows(doc: Element): Map<string, AmendmentRow> {
       // `inForce` can hold an empty noteEditorial ahead of the reference's own note.
       note: plain(children(node, 'noteEditorial')[0]) || undefined,
       block: block && markdown(block, uri),
-      scoped: Boolean(analyzed && hasScopedCommencementAnalyzed(analyzed)),
-      scoped_dates: analyzed && scopedDatesFromAnalyzed(analyzed, index),
+      scoped: false,
       preparatory_works: block ? preparatoryWorks(block, uri) : [],
     };
     for (const [tag, dates] of [
@@ -1175,23 +2006,38 @@ export function amendmentRows(doc: Element): Map<string, AmendmentRow> {
     if (!label || rows.has(label)) continue;
     const act = actNumber(label);
     const [number, year] = act.split('/');
-    const analyzed = analyzedFor(label, block) ?? [];
+    analyzedFor(label, block);
     rows.set(label, {
       act,
       uri: `/akn/fi/act/statute/${year}/${number}`,
       starts: [],
       ends: [],
       block: markdown(block, uri),
-      scoped: hasScopedCommencementAnalyzed(analyzed),
-      scoped_dates: scopedDatesFromAnalyzed(analyzed, index),
+      scoped: false,
       preparatory_works: preparatoryWorks(block, uri),
     });
   }
   for (const [label, row] of rows) {
-    const analyzed = blockAnalyzed.get(label);
-    if (analyzed) {
-      row.settled_from = settledDateFromAnalyzed(analyzed, row.starts, row.ends);
+    const cached = blockAnalyzed.get(label);
+    if (!cached) continue;
+    const { statements, editorialNotes } = cached;
+    const resolvedWholeAct = canResolveWholeActDeferral(
+      statements,
+      editorialNotes,
+      row.starts,
+      row.ends,
+    );
+    row.scoped = resolvedWholeAct ? false : hasScopedCommencementAnalyzed(statements);
+    if (row.scoped) {
+      const analysis = scopedAnalysisFromAnalyzed(statements, index);
+      row.scoped_dates = analysis?.scoped_dates;
+      row.unresolved_scopes = analysis?.unresolved_scopes;
+    } else {
+      row.scoped_dates = undefined;
+      row.unresolved_scopes = undefined;
     }
+    row.settled_from = settledDateFromAnalyzed(statements, row.starts, row.ends);
+    row.other_starts = otherStartsFromAnalyzed(statements, row.starts);
   }
   return rows;
 }
