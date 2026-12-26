@@ -10,6 +10,7 @@ import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing
 import { describe, expect, it, vi } from 'vitest';
 import { getDecisionTool } from '@/mcp-server/tools/definitions/filaw-get-decision.tool.js';
 import { filawGetProvision } from '@/mcp-server/tools/definitions/filaw-get-provision.tool.js';
+import { filawGetStatute } from '@/mcp-server/tools/definitions/filaw-get-statute.tool.js';
 import { filawListAmendments } from '@/mcp-server/tools/definitions/filaw-list-amendments.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/filaw-list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/filaw-lookup-citation.tool.js';
@@ -25,14 +26,20 @@ import {
   version,
 } from '@/mcp-server/tools/definitions/statute-schemas.js';
 import {
+  isTreatyOrEuPrefix,
   parseAddress,
+  parseDatedStatuteNumber,
   parseDecisionCitation,
+  parseParenthesizedStatute,
+  parsePrefixedStatute,
   parseProposalCitation,
+  parseProvisionList,
   parseStatuteCitation,
+  parseStatuteCitationDetailed,
 } from '@/services/finlex/citation-grammar.js';
 import { resolveStatute } from '@/services/finlex/identity.js';
 import { documentPath } from '@/services/finlex/routes.js';
-import { expression as document, stubFinlex } from './document-fixtures.js';
+import { expression as document, page, stubFinlex } from './document-fixtures.js';
 import { expectLinearScan } from './scan-timing.js';
 
 const base = 'https://opendata.finlex.fi/finlex/avoindata/v1';
@@ -41,6 +48,7 @@ const credit =
   'Lähde: Finlex, oikeusministeriö / Oikeusrekisterikeskus, CC BY 4.0. This server reformats Finlex material.';
 
 function expectTextParity(run: Awaited<ReturnType<typeof runToolContract>>) {
+  expect(run.isError, JSON.stringify(run.content)).toBeFalsy();
   expect(run.content).toHaveLength(1);
   const block = run.content[0];
   if (block?.type !== 'text') throw new Error('Expected one JSON text block');
@@ -139,7 +147,8 @@ describe('Finlex reference and citation contracts', () => {
           status: 'not_found',
           found: false,
           stage: 'parse',
-          guidance: 'Use filaw_search_statutes with Finnish or Swedish title words.',
+          guidance:
+            'Use a written or compact provision address such as 7:3, 7 luku 3 §, 27 § 1 ja 2 momentti, or 7 luku 3 § 2 mom. 1 kohta. Provision ranges are not supported.',
         })),
       );
       expect(http.calls.every(({ request }) => request.url === latest)).toBe(true);
@@ -249,26 +258,34 @@ describe('Finlex reference and citation contracts', () => {
     const body = `<preface><p><docTitle>${title}</docTitle></p></preface>`;
     const metadata = (flag: boolean, date: string, extra = '') =>
       `<proprietary><isInForce value="${flag}"/><inForce><dateEntryIntoForce date="${date}"/></inForce>${extra}</proprietary>`;
+    const olderXml = document(older, body, {
+      meta: metadata(
+        false,
+        '1971-01-01',
+        '<repealedBy><statuteReference><ref href="/akn/fi/act/statute-consolidated/2001/777">777/2001</ref><inForce><dateEntryIntoForce date="2001-06-01"/></inForce></statuteReference></repealedBy>',
+      ),
+    });
+    const newerXml = document(newer, body, { meta: metadata(true, '2001-06-01') });
     const http = stubFinlex([
       {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=Kaksiosainen+testilaki`,
         respond: Response.json([{ akn_uri: older }, { akn_uri: newer }]),
       },
       {
-        match: base + older,
-        respond: new Response(
-          document(older, body, {
-            meta: metadata(
-              false,
-              '1971-01-01',
-              '<repealedBy><statuteReference><ref href="/akn/fi/act/statute-consolidated/2001/777">777/2001</ref><inForce><dateEntryIntoForce date="2001-06-01"/></inForce></statuteReference></repealedBy>',
-            ),
-          }),
-        ),
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=Kaksiosainen+testilaki`,
+        respond: () => page(olderXml, newerXml),
       },
       {
-        match: base + newer,
-        respond: new Response(document(newer, body, { meta: metadata(true, '2001-06-01') })),
+        match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=fin%40&sortBy=number&titleContains=Kaksiosainen+testilaki&categoryStatute=new-statute`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + statuteRoot}/1970/777/fin@latest`,
+        respond: () => new Response(olderXml),
+      },
+      {
+        match: `${base + statuteRoot}/2001/777/fin@latest`,
+        respond: () => new Response(newerXml),
       },
       {
         match: `${base + statuteRoot}/list?documentNumber=777&startYear=2001&endYear=2001&limit=10`,
@@ -336,26 +353,32 @@ describe('Finlex reference and citation contracts', () => {
     const first = `${statuteRoot}/1890/911/fin@19990100`;
     const second = `${statuteRoot}/1990/911/fin@20000100`;
     const body = `<preface><p><docTitle>${title}</docTitle></p></preface>`;
+    const firstXml = document(first, body, {
+      meta: '<proprietary><isInForce value="false"/><inForce><dateEntryIntoForce date="1890-01-01"/></inForce></proprietary>',
+    });
+    const secondXml = document(second, body, {
+      meta: '<proprietary><isInForce value="true"/><inForce><dateEntryIntoForce date="1990-01-01"/></inForce></proprietary>',
+    });
     const http = stubFinlex([
       {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=P%C3%A4iv%C3%A4%C3%A4+vailla`,
         respond: Response.json([{ akn_uri: first }, { akn_uri: second }]),
       },
       {
-        match: base + first,
-        respond: new Response(
-          document(first, body, {
-            meta: '<proprietary><isInForce value="false"/><inForce><dateEntryIntoForce date="1890-01-01"/></inForce></proprietary>',
-          }),
-        ),
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=P%C3%A4iv%C3%A4%C3%A4+vailla`,
+        respond: () => page(firstXml, secondXml),
       },
       {
-        match: base + second,
-        respond: new Response(
-          document(second, body, {
-            meta: '<proprietary><isInForce value="true"/><inForce><dateEntryIntoForce date="1990-01-01"/></inForce></proprietary>',
-          }),
-        ),
+        match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=fin%40&sortBy=number&titleContains=P%C3%A4iv%C3%A4%C3%A4+vailla&categoryStatute=new-statute`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + statuteRoot}/1890/911/fin@latest`,
+        respond: () => new Response(firstXml),
+      },
+      {
+        match: `${base + statuteRoot}/1990/911/fin@latest`,
+        respond: () => new Response(secondXml),
       },
     ]);
     try {
@@ -375,7 +398,7 @@ describe('Finlex reference and citation contracts', () => {
       expect(
         filawGetProvision.output.parse(read.structuredContent).candidates?.[0]?.effective_to,
       ).toBeUndefined();
-      expect(http.calls).toHaveLength(3);
+      expect(http.calls).toHaveLength(5);
     } finally {
       http.restore();
     }
@@ -779,6 +802,15 @@ describe('Finlex reference and citation contracts', () => {
       const filter =
         citation === '39/1889' ? 'startYear=1889&endYear=1889' : 'titleContains=Rikoslaki';
       const list = `${base + statuteRoot}/list`;
+      const firstXml = document(first, '<preface><p><docTitle>Rikoslaki</docTitle></p></preface>');
+      const secondXml = document(
+        second,
+        '<preface><p><docTitle>RIKOSLAKI</docTitle></p></preface>',
+      );
+      const unmatchedXml = document(
+        unmatched,
+        '<preface><p><docTitle>Rikoslain muutos</docTitle></p></preface>',
+      );
       const http = createFetchMock([
         {
           match: `${base + statuteRoot}/1889/39/fin@latest`,
@@ -789,17 +821,33 @@ describe('Finlex reference and citation contracts', () => {
           respond: Response.json([{ akn_uri: first }, ...filler]),
         },
         {
+          match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&${filter}`,
+          respond: () => page(firstXml),
+        },
+        {
           match: `${list}?limit=10&lastSeen=${encodeURIComponent(boundary ?? '')}&langAndVersion=fin%40latest&sortBy=number&${filter}`,
           respond: Response.json([{ akn_uri: second }, { akn_uri: unmatched }]),
         },
-        { match: base + first, respond: expression(first, 'Rikoslaki') },
-        { match: base + second, respond: expression(second, 'RIKOSLAKI') },
+        {
+          match: `${base + statuteRoot}?limit=10&lastSeen=${encodeURIComponent(boundary ?? '')}&langAndVersion=fin%40latest&sortBy=number&${filter}`,
+          respond: () => page(secondXml, unmatchedXml),
+        },
+        { match: base + first, respond: () => new Response(firstXml) },
+        { match: base + second, respond: () => new Response(secondXml) },
+        {
+          match: `${base + statuteRoot}/1889/39-001/fin@latest`,
+          respond: () => new Response(firstXml),
+        },
+        {
+          match: `${base + statuteRoot}/1889/39-101/fin@latest`,
+          respond: () => new Response(secondXml),
+        },
         {
           match: base + unmatched,
           respond:
             citation === '39/1889'
               ? new Response(null, { status: 404 })
-              : expression(unmatched, 'Rikoslain muutos'),
+              : () => new Response(unmatchedXml),
         },
       ]);
       http.install();
@@ -1526,29 +1574,60 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
     const mkNew = `${statuteRoot}/1995/540/fin@20260819`;
     const mkOther = `${statuteRoot}/2001/88/fin@20260101`;
     const dec = `${statuteRoot}/2010/77/fin@20260101`;
+    const kslXml = document(
+      ksl,
+      '<preface><p><docTitle>Kuluttajansuojalaki</docTitle></p></preface>',
+    );
+    const kslExtraXml = document(
+      kslExtra,
+      '<preface><p><docTitle>Kuluttajansuojalaki 2</docTitle></p></preface>',
+    );
+    const mkOldXml = document(mkOld, '<preface><p><docTitle>Maakaari</docTitle></p></preface>');
+    const mkNewXml = document(mkNew, '<preface><p><docTitle>Maakaari</docTitle></p></preface>');
+    const mkOtherXml = document(
+      mkOther,
+      '<preface><p><docTitle>Maakaari ja lisäys</docTitle></p></preface>',
+    );
+    const decXml = document(
+      dec,
+      '<preface><p><docTitle>Arvonlisäveroasetus</docTitle></p></preface>',
+    );
     const http = stubFinlex([
       {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=kuluttajansuojalaki`,
         respond: Response.json([{ akn_uri: ksl }, { akn_uri: kslExtra }]),
       },
       {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=kuluttajansuojalaki`,
+        respond: () => page(kslXml, kslExtraXml),
+      },
+      {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=maakaari`,
         respond: Response.json([{ akn_uri: mkOld }, { akn_uri: mkNew }, { akn_uri: mkOther }]),
+      },
+      {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=maakaari`,
+        respond: () => page(mkOldXml, mkNewXml, mkOtherXml),
       },
       {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=arvonlis%C3%A4veroasetus`,
         respond: Response.json([{ akn_uri: dec }]),
       },
       {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=arvonlis%C3%A4veroasetus`,
+        respond: () => page(decXml),
+      },
+      {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=lain`,
         respond: Response.json([]),
       },
-      { match: base + ksl, respond: expression(ksl, 'Kuluttajansuojalaki') },
-      { match: base + kslExtra, respond: expression(kslExtra, 'Kuluttajansuojalaki 2') },
-      { match: base + mkOld, respond: expression(mkOld, 'Maakaari') },
-      { match: base + mkNew, respond: expression(mkNew, 'Maakaari') },
-      { match: base + mkOther, respond: expression(mkOther, 'Maakaari ja lisäys') },
-      { match: base + dec, respond: expression(dec, 'Arvonlisäveroasetus') },
+      { match: `${base + statuteRoot}/1978/38/fin@latest`, respond: () => new Response(kslXml) },
+      {
+        match: `${base + statuteRoot}/1734/1-000/fin@latest`,
+        respond: () => new Response(mkOldXml),
+      },
+      { match: `${base + statuteRoot}/1995/540/fin@latest`, respond: () => new Response(mkNewXml) },
+      { match: `${base + statuteRoot}/2010/77/fin@latest`, respond: () => new Response(decXml) },
     ]);
     try {
       const run = await runToolContract(lookupCitationTool, {
@@ -1656,7 +1735,7 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
   it('probes the other collection once on statute-number misses and guides without switching (#76)', async () => {
     const enacted412 = `${base}/akn/fi/act/statute/2026/412/fin@`;
     const cons1920 = `${base + statuteRoot}/1920/1/fin@`;
-    const enacted39 = `${base}/akn/fi/act/statute/1889/39-001/fin@`;
+    const enacted39 = `${base}/akn/fi/act/statute/1889/39-002/fin@`;
     const sweOnly = `${base}/akn/fi/act/statute/2026/413/swe@`;
     const wrongNum = `${base}/akn/fi/act/statute/2026/4140/fin@`;
     const http = stubFinlex([
@@ -1678,13 +1757,13 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
         match: `${base + statuteRoot}/list?documentNumber=1&startYear=1920&endYear=1920&langAndVersion=fin%40latest&limit=10`,
         respond: Response.json([{ akn_uri: cons1920 }]),
       },
-      // 39-001/1889 (suffixed): absent in consolidated, present in as_enacted (fin@)
+      // 39-002/1889 (suffixed): absent in consolidated, present in as_enacted (fin@)
       {
-        match: `${base + statuteRoot}/1889/39-001/fin@latest`,
+        match: `${base + statuteRoot}/1889/39-002/fin@latest`,
         respond: new Response(null, { status: 404 }),
       },
       {
-        match: `${base}/akn/fi/act/statute/list?documentNumber=39-001&startYear=1889&endYear=1889&langAndVersion=fin%40&limit=10`,
+        match: `${base}/akn/fi/act/statute/list?documentNumber=39-002&startYear=1889&endYear=1889&langAndVersion=fin%40&limit=10`,
         respond: Response.json([{ akn_uri: enacted39 }]),
       },
       // 413/2026: other collection returns only swe@ when fin requested -> must NOT misdirect
@@ -1705,9 +1784,17 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
         match: `${base}/akn/fi/act/statute/list?documentNumber=414&startYear=2026&endYear=2026&langAndVersion=fin%40&limit=10`,
         respond: Response.json([{ akn_uri: wrongNum }]),
       },
-      // Title-only miss: zero cross-collection probes
+      // Title-only miss: consolidated + as_enacted fallback return empty, zero cross-collection number probes
       {
         match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&titleContains=Tuntematon+laki`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=fin%40&sortBy=number&titleContains=Tuntematon+laki&categoryStatute=new-statute`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=fin%40&sortBy=number&titleContains=Tuntematon+laki`,
         respond: Response.json([]),
       },
     ]);
@@ -1731,12 +1818,12 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
       });
       expect(http.calls).toHaveLength(4);
 
-      const res39 = await resolveStatute('39-001/1889', 'consolidated', 'fin', signal);
+      const res39 = await resolveStatute('39-002/1889', 'consolidated', 'fin', signal);
       expect(res39).toMatchObject({
         status: 'not_found',
         found: false,
         available_in: 'as_enacted',
-        number: '39-001/1889',
+        number: '39-002/1889',
       });
       expect(http.calls).toHaveLength(6);
 
@@ -1746,7 +1833,7 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
       expect(resWrongNum).not.toHaveProperty('available_in');
 
       const run = await runToolContract(lookupCitationTool, {
-        citations: ['412/2026', 'SK 1/1920', '39-001/1889', '413/2026', 'Tuntematon laki'],
+        citations: ['412/2026', 'SK 1/1920', '39-002/1889', '413/2026', 'Tuntematon laki'],
       });
       expectTextParity(run);
       const parsed = lookupCitationTool.output.parse(run.structuredContent);
@@ -1768,11 +1855,11 @@ describe('proposal suffix, inflected statute citations, and fast statute misses 
         guidance: expect.stringMatching(/1\/1920.*without SK/i),
       });
       expect(parsed.results[2]).toEqual({
-        citation: '39-001/1889',
+        citation: '39-002/1889',
         status: 'not_found',
         found: false,
         stage: 'lookup',
-        guidance: expect.stringContaining('SK 39-001/1889'),
+        guidance: expect.stringContaining('SK 39-002/1889'),
       });
       expect(parsed.results[3]).toEqual({
         citation: '413/2026',
@@ -2297,6 +2384,919 @@ describe('proposal and statute grammar scan timing', () => {
       'statute citation line breaks throughout',
       (n) => `TSL${'  \r\n'.repeat(n / 4)}7:2 §`,
       parseStatuteCitation,
+    ],
+  ])('scans %s in linear time', (_, make, scan) => expectLinearScan(make, scan), 0);
+});
+
+describe('provision lists, dated/titled statute numbers, and short names (#98, #99, #101)', () => {
+  it('parses shared subsection/item markers, carry-over, sekä/samt, and amending-act parentheticals (#98)', async () => {
+    expect(parseStatuteCitation('Hallintolaki 27 § 1 ja 2 momentti')).toEqual({
+      statute: 'Hallintolaki',
+      collection: 'consolidated',
+      provisions: [
+        { section: '27', subsection: 1 },
+        { section: '27', subsection: 2 },
+      ],
+    });
+    expect(parseStatuteCitation('RL 10 luku 5 § 2 mom 1 ja 2 kohta')).toEqual({
+      statute: 'RL',
+      collection: 'consolidated',
+      provisions: [
+        { chapter: '10', section: '5', subsection: 2, item: 1 },
+        { chapter: '10', section: '5', subsection: 2, item: 2 },
+      ],
+    });
+    expect(
+      parseStatuteCitation('Ympäristönsuojelulaki 27 § 1 momentti ja 2 momentti 3 kohta'),
+    ).toEqual({
+      statute: 'Ympäristönsuojelulaki',
+      collection: 'consolidated',
+      provisions: [
+        { section: '27', subsection: 1 },
+        { section: '27', subsection: 2, item: 3 },
+      ],
+    });
+    expect(parseStatuteCitation('Ennakkoperintälaki 9 § 1 momentti sekä 13 § 1 momentti')).toEqual({
+      statute: 'Ennakkoperintälaki',
+      collection: 'consolidated',
+      provisions: [
+        { section: '9', subsection: 1 },
+        { section: '13', subsection: 1 },
+      ],
+    });
+    expect(parseStatuteCitation('Klimatlag 17 § 1 och 2 mom.')).toEqual({
+      statute: 'Klimatlag',
+      collection: 'consolidated',
+      provisions: [
+        { section: '17', subsection: 1 },
+        { section: '17', subsection: 2 },
+      ],
+    });
+    expect(
+      parseStatuteCitation('Klimatlag 17 § 1 mom. samt 18 § 2 mom. 1 och 2 punkterna'),
+    ).toEqual({
+      statute: 'Klimatlag',
+      collection: 'consolidated',
+      provisions: [
+        { section: '17', subsection: 1 },
+        { section: '18', subsection: 2, item: 1 },
+        { section: '18', subsection: 2, item: 2 },
+      ],
+    });
+    // Live KHO:2015:186 & KHO:2024:22 headnote lines
+    expect(
+      parseStatuteCitation(
+        'Ajoneuvoverolaki 4 a §:n 2 momentti, 5 §:n 1 ja 2 momentit, 47 §:n 1 momentti ja 47 a §',
+      ),
+    ).toEqual({
+      statute: 'Ajoneuvoverolaki',
+      collection: 'consolidated',
+      provisions: [
+        { section: '4a', subsection: 2 },
+        { section: '5', subsection: 1 },
+        { section: '5', subsection: 2 },
+        { section: '47', subsection: 1 },
+        { section: '47a' },
+      ],
+    });
+    expect(
+      parseStatuteCitation('Hallintolaki 46 § 1 ja 3 momentti ja 49 § 2 ja 3 momentti'),
+    ).toEqual({
+      statute: 'Hallintolaki',
+      collection: 'consolidated',
+      provisions: [
+        { section: '46', subsection: 1 },
+        { section: '46', subsection: 3 },
+        { section: '49', subsection: 2 },
+        { section: '49', subsection: 3 },
+      ],
+    });
+    // Amending-act parentheticals (simple, suffixed, dated)
+    expect(parseStatuteCitation('RL 20 luku 10 § 1 mom (509/2014)')).toEqual({
+      statute: 'RL',
+      collection: 'consolidated',
+      provisions: [{ chapter: '20', section: '10', subsection: 1 }],
+      amendingActs: ['509/2014'],
+    });
+    expect(parseStatuteCitation('Autoverolaki (1482/1994) 1 § (5/2009) 1 momentti')).toEqual({
+      statute: 'Autoverolaki (1482/1994)',
+      collection: 'consolidated',
+      provisions: [{ section: '1', subsection: 1 }],
+      amendingActs: ['5/2009'],
+    });
+    expect(parseStatuteCitation('TSL 7 luku 3 § (22.12.2025/1390) 1 ja 2 momenttia')).toEqual({
+      statute: 'TSL',
+      collection: 'consolidated',
+      provisions: [
+        { chapter: '7', section: '3', subsection: 1 },
+        { chapter: '7', section: '3', subsection: 2 },
+      ],
+      amendingActs: ['22.12.2025/1390'],
+    });
+
+    // Negative controls stay rejected
+    for (const bad of [
+      'TSL 7:1–3',
+      'Hallintolaki 1–3 §',
+      'RL 24 luku 9 § 3',
+      'RL 10 luku 5 § 2 mom 1 ja 3 momentti',
+      'Hallintolaki 5 § 1 ja 6 §',
+      'RL 21 luku 1 §, 2',
+      'RL 21 luku 1 ja 22 luku 2 §',
+      'Hallintolaki (509/2014) 1 § (not-an-act)',
+      'Hallintolaki 1 § (31.2.2001/55)',
+      'Hallintolaki 1 § (SopS 19/1990)',
+    ]) {
+      expect(parseStatuteCitation(bad), bad).toBeUndefined();
+    }
+    expect(parseProvisionList('1 ja 2 momentti')).toBeUndefined();
+    expect(parseProvisionList('1 ja 2 kohta')).toBeUndefined();
+
+    // End-to-end: amending-act notice + address-format guidance on address parse misses
+    const rlUri = `${statuteRoot}/1889/39-001/fin@20250100`;
+    const autoUri = `${statuteRoot}/1994/1482/fin@20250100`;
+    const http = stubFinlex([
+      {
+        match: `${base + statuteRoot}/1889/39-001/fin@latest`,
+        respond: () => expression(rlUri, 'Rikoslaki'),
+      },
+      {
+        match: `${base + statuteRoot}/1994/1482/fin@latest`,
+        respond: () => expression(autoUri, 'Autoverolaki'),
+      },
+    ]);
+    try {
+      const run = await runToolContract(lookupCitationTool, {
+        citations: [
+          'RL 20 luku 10 § 1 mom (509/2014)',
+          'Autoverolaki (1482/1994) 1 § (5/2009) 1 momentti',
+          'RL 24 luku 9 § 3',
+          'TSL 7:1–3',
+          'RL 21 luku 1 §, 2',
+        ],
+      });
+      expectTextParity(run);
+      const { results } = lookupCitationTool.output.parse(run.structuredContent);
+      expect(results[0]).toMatchObject({
+        status: 'found',
+        number: '39-001/1889',
+        provision_input: {
+          statute: '39-001/1889',
+          provisions: [{ chapter: '20', section: '10', subsection: 1 }],
+        },
+        notice: expect.stringContaining('509/2014'),
+      });
+      expect(results[1]).toMatchObject({
+        status: 'found',
+        number: '1482/1994',
+        provision_input: {
+          statute: '1482/1994',
+          provisions: [{ section: '1', subsection: 1 }],
+        },
+        notice: expect.stringContaining('5/2009'),
+      });
+      for (const row of results.slice(2)) {
+        expect(row).toMatchObject({
+          status: 'not_found',
+          found: false,
+          stage: 'parse',
+          guidance: expect.stringMatching(/7:3.*7 luku 3 §/),
+        });
+        expect(row.status === 'not_found' && row.guidance).not.toMatch(/address object/i);
+      }
+      // Only 1 request for 1482/1994 (39-001/1889 already cached or 1 req); zero for parse misses.
+      expect(http.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('resolves dated statute numbers and unparenthesized titles while keeping KKO/treaty/EU guards intact (#99)', async () => {
+    const uri55Fin = `${statuteRoot}/2001/550/fin@20260412`;
+    const uri55Swe = `${statuteRoot}/2001/550/swe@20260412`;
+    const uri318 = '/akn/fi/act/statute/2024/318/fin@';
+    const body55Fin = `<preface><p><docTitle>Työsopimuslaki</docTitle></p></preface>
+      <body><chapter eId="chp_7"><num>7 luku</num><section eId="chp_7__sec_3"><num>3 §</num>
+        <subsection eId="chp_7__sec_3__subsec_1"><content><p>Taloudelliset perusteet.</p></content></subsection>
+      </section></chapter></body>`;
+    const body55Swe = `<preface><p><docTitle>Arbetsavtalslag</docTitle></p></preface><body><p>1 §</p></body>`;
+    const http = stubFinlex([
+      {
+        match: `${base + statuteRoot}/2001/550/fin@latest`,
+        respond: () => new Response(document(uri55Fin, body55Fin)),
+      },
+      {
+        match: `${base + statuteRoot}/2001/550/swe@latest`,
+        respond: () => new Response(document(uri55Swe, body55Swe)),
+      },
+      {
+        match: `${base + statuteRoot}/2001/55/fin@latest`,
+        respond: () => new Response(document(`${statuteRoot}/2001/55/fin@20250100`, body55Fin)),
+      },
+      {
+        match: base + uri318,
+        respond: () => expression(uri318, 'Laki eräiden lakien muuttamisesta'),
+      },
+      {
+        match: `${base + statuteRoot}/list?documentNumber=550&startYear=2001&endYear=2001&limit=10`,
+        respond: () => Response.json([{ akn_uri: uri55Fin }]),
+      },
+      {
+        match: `${base}/akn/fi/act/statute-foreign-language-translation/list?documentNumber=550&startYear=2001&endYear=2001&limit=10`,
+        respond: () => Response.json([]),
+      },
+      {
+        match: `${base}/akn/fi/act/statute/2001/550/fin@`,
+        respond: () => new Response(null, { status: 404 }),
+      },
+    ]);
+    try {
+      // Invalid dates and treaty/EU forms fail at parse with zero requests.
+      const badRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          '31.2.2001/55',
+          '29.2.2001/55',
+          '1.1.0000/1',
+          'KKO 26.1.2001/55',
+          'Direktiivi 2006/112/EY 9 §',
+          'Sopimus SopS 63/1999 6 §',
+          'Sopimus (SopS 63/1999) 6 §',
+          'Neuvoston asetus 44/2001 5 §',
+          'Komission asetus (123/2020) 1 §',
+        ],
+      });
+      expectTextParity(badRun);
+      expect(lookupCitationTool.output.parse(badRun.structuredContent).results).toMatchObject(
+        Array.from({ length: 9 }, () => ({ status: 'not_found', found: false, stage: 'parse' })),
+      );
+      expect(http.calls).toHaveLength(0);
+
+      // Leap day 29.2.2024/1 parses; KHO archive stays decision; KKO dated stays rejected.
+      expect(parseStatuteCitation('29.2.2024/1')).toEqual({
+        statute: '29.2.2024/1',
+        collection: 'consolidated',
+      });
+      expect(parseDecisionCitation('KHO 7.4.2021/H1157')).toMatchObject({
+        court: 'KHO',
+        type: 'summary_archive',
+        year: '2021',
+        number: 'H1157',
+      });
+      expect(parseDecisionCitation('KKO 26.1.2001/55')).toBeUndefined();
+      // Positive controls: Valtioneuvoston asetus and Laki EU-ympäristömerkistä are not treaty/EU.
+      expect(parseParenthesizedStatute('Valtioneuvoston asetus (713/2014)')).toEqual({
+        title: 'Valtioneuvoston asetus',
+        year: '2014',
+        number: '713',
+      });
+      expect(parseParenthesizedStatute('Laki EU-ympäristömerkistä (832/2014)')).toEqual({
+        title: 'Laki EU-ympäristömerkistä',
+        year: '2014',
+        number: '832',
+      });
+
+      // All 5 issue-#99 inputs + mismatch control + Swedish definite unparenthesized
+      const finRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          '26.1.2001/550',
+          'SK 13.6.2024/318',
+          'työsopimuslain (26.1.2001/550) 7 luvun 3 §',
+          'Työsopimuslaki 550/2001 7:3',
+          'Laki 550/2001 7:3',
+          'työsopimuslain 550/2001 7:3',
+          'TSL 55/2001 7:3',
+          'Väärä laki 550/2001',
+          'rikoslain (550/2001)',
+        ],
+      });
+      expectTextParity(finRun);
+      const finResults = lookupCitationTool.output.parse(finRun.structuredContent).results;
+      expect(finResults[0]).toMatchObject({ status: 'found', number: '550/2001', uri: uri55Fin });
+      expect(finResults[1]).toMatchObject({ status: 'found', number: '318/2024', uri: uri318 });
+      for (const idx of [2, 3, 4, 5]) {
+        expect(finResults[idx]).toMatchObject({
+          status: 'found',
+          number: '550/2001',
+          provision_input: {
+            statute: '550/2001',
+            collection: 'consolidated',
+            language: 'fin',
+            provisions: [{ chapter: '7', section: '3' }],
+          },
+        });
+      }
+      expect(finResults[6]).toMatchObject({
+        status: 'found',
+        number: '55/2001',
+        provision_input: {
+          statute: '55/2001',
+          collection: 'consolidated',
+          language: 'fin',
+          provisions: [{ chapter: '7', section: '3' }],
+        },
+      });
+      // Unparenthesized mismatch returns not_found guiding bare number; parenthesized preserves #73.
+      expect(finResults[7]).toMatchObject({
+        status: 'not_found',
+        found: false,
+        stage: 'lookup',
+        guidance: expect.stringContaining('550/2001'),
+      });
+      expect(finResults[8]).toMatchObject({ status: 'found', number: '550/2001' });
+
+      const sweRun = await runToolContract(lookupCitationTool, {
+        language: 'swe',
+        citations: ['Arbetsavtalslagen 550/2001', 'Lag 550/2001', 'Fel lag 550/2001'],
+      });
+      expectTextParity(sweRun);
+      expect(lookupCitationTool.output.parse(sweRun.structuredContent).results).toMatchObject([
+        { status: 'found', number: '550/2001', uri: uri55Swe },
+        { status: 'found', number: '550/2001', uri: uri55Swe },
+        { status: 'not_found', stage: 'lookup', guidance: expect.stringContaining('550/2001') },
+      ]);
+
+      // All three statute tools accept dated and unparenthesized selectors through resolveStatute.
+      const prov = await runToolContract(filawGetProvision, {
+        statute: '26.1.2001/550',
+        provisions: ['7:3'],
+      });
+      expectTextParity(prov);
+      expect(prov.structuredContent).toMatchObject({ status: 'found', statute: '550/2001' });
+
+      const stat = await runToolContract(filawGetStatute, {
+        statute: 'Työsopimuslaki 550/2001',
+        outline: 'chapters',
+      });
+      expectTextParity(stat);
+      expect(stat.structuredContent).toMatchObject({ status: 'found', statute: '550/2001' });
+
+      const amend = await runToolContract(filawListAmendments, {
+        statute: 'Laki 550/2001',
+      });
+      expectTextParity(amend);
+      expect(amend.structuredContent).toMatchObject({ status: 'found', statute: '550/2001' });
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('resolves court short names, L/VNA/ang., …L suffix, trailing parenthetical fallback, and batch case dedup (#101)', async () => {
+    const vahl = `${statuteRoot}/1974/412/fin@20260001`;
+    const perinta = `${statuteRoot}/1999/513/fin@20260001`;
+    const julkisuus = `${statuteRoot}/1999/621/fin@20251079`;
+    const tasaArvo = `${statuteRoot}/1986/609/fin@20250001`;
+    const poliisi = `${statuteRoot}/2011/872/fin@20250001`;
+    const vna = `${statuteRoot}/2014/713/fin@20240001`;
+    const grann = `${statuteRoot}/1920/26/swe@20240001`;
+    const hank1992 = `${statuteRoot}/1992/1505/fin@20060001`;
+    const hank2007 = `${statuteRoot}/2007/348/fin@20160001`;
+    const hank2016 = `${statuteRoot}/2016/1397/fin@20250001`;
+    const tsl = `${statuteRoot}/2001/55/fin@20260412`;
+
+    const metaForce = (inForce: boolean, from: string, to?: string) =>
+      `<proprietary xmlns:finlex="http://data.finlex.fi/schema/finlex"><finlex:isInForce value="${inForce}"/><finlex:inForce><finlex:dateEntryIntoForce date="${from}"/></finlex:inForce>${
+        to
+          ? `<finlex:repealedBy><finlex:statuteReference><finlex:ref href="/akn/fi/act/statute/2020/1">1/2020</finlex:ref><finlex:inForce><finlex:dateEntryIntoForce date="${to}"/></finlex:inForce></finlex:statuteReference></finlex:repealedBy>`
+          : ''
+      }</proprietary>`;
+
+    const docXml = (uri: string, title: string, meta = '') =>
+      document(uri, `<preface><p><docTitle>${title}</docTitle></p></preface>`, { meta });
+
+    const q = (s: string) => new URLSearchParams({ titleContains: s }).toString();
+    const titleRoutes = (
+      title: string,
+      entries: { uri: string; xml: string; latestPath: string }[],
+      lang: 'fin' | 'swe' = 'fin',
+    ) => [
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=${lang}%40latest&sortBy=number&${q(title)}`,
+        respond: () => Response.json(entries.map(({ uri }) => ({ akn_uri: uri }))),
+      },
+      {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=${lang}%40latest&sortBy=number&${q(title)}`,
+        respond: () => page(...entries.map(({ xml }) => xml)),
+      },
+      ...(title.includes(' ')
+        ? [
+            {
+              match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=${lang}%40&sortBy=number&${q(title)}&categoryStatute=new-statute`,
+              respond: () => Response.json([]),
+            },
+            ...(entries.length === 0
+              ? [
+                  {
+                    match: `${base}/akn/fi/act/statute/list?limit=10&langAndVersion=${lang}%40&sortBy=number&${q(title)}`,
+                    respond: () => Response.json([]),
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      ...entries.map(({ latestPath, xml }) => ({
+        match: base + latestPath,
+        respond: () => new Response(xml),
+      })),
+    ];
+
+    const http = stubFinlex([
+      ...titleRoutes('Vahingonkorvauslaki', [
+        {
+          uri: vahl,
+          xml: docXml(vahl, 'Vahingonkorvauslaki'),
+          latestPath: `${statuteRoot}/1974/412/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Laki saatavien perinnästä', [
+        {
+          uri: perinta,
+          xml: docXml(perinta, 'Laki saatavien perinnästä'),
+          latestPath: `${statuteRoot}/1999/513/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Laki viranomaisten toiminnan julkisuudesta (julkisuuslaki)', []),
+      ...titleRoutes('Laki viranomaisten toiminnan julkisuudesta', [
+        {
+          uri: julkisuus,
+          xml: docXml(julkisuus, 'Laki viranomaisten toiminnan julkisuudesta'),
+          latestPath: `${statuteRoot}/1999/621/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Laki naisten ja miesten välisestä tasa-arvosta', [
+        {
+          uri: tasaArvo,
+          xml: docXml(tasaArvo, 'Laki naisten ja miesten välisestä tasa-arvosta'),
+          latestPath: `${statuteRoot}/1986/609/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Poliisilaki', [
+        {
+          uri: poliisi,
+          xml: docXml(poliisi, 'Poliisilaki'),
+          latestPath: `${statuteRoot}/2011/872/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('poliisil', []),
+      ...titleRoutes('Laki Työsopimuslaki', []),
+      ...titleRoutes('Työsopimuslaki', [
+        {
+          uri: tsl,
+          xml: docXml(tsl, 'Työsopimuslaki'),
+          latestPath: `${statuteRoot}/2001/55/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Valtioneuvoston asetus ympäristönsuojelusta', [
+        {
+          uri: vna,
+          xml: docXml(vna, 'Valtioneuvoston asetus ympäristönsuojelusta'),
+          latestPath: `${statuteRoot}/2014/713/fin@latest`,
+        },
+      ]),
+      ...titleRoutes(
+        'Lag angående vissa grannskapsförhållanden',
+        [
+          {
+            uri: grann,
+            xml: docXml(grann, 'Lag angående vissa grannskapsförhållanden'),
+            latestPath: `${statuteRoot}/1920/26/swe@latest`,
+          },
+        ],
+        'swe',
+      ),
+      ...titleRoutes('Laki julkisista hankinnoista ja käyttöoikeussopimuksista', [
+        {
+          uri: hank2016,
+          xml: docXml(
+            hank2016,
+            'Laki julkisista hankinnoista ja käyttöoikeussopimuksista',
+            metaForce(true, '2017-01-01'),
+          ),
+          latestPath: `${statuteRoot}/2016/1397/fin@latest`,
+        },
+      ]),
+      ...titleRoutes('Laki julkisista hankinnoista', [
+        {
+          uri: hank1992,
+          xml: docXml(
+            hank1992,
+            'Laki julkisista hankinnoista',
+            metaForce(false, '1994-01-01', '2007-06-01'),
+          ),
+          latestPath: `${statuteRoot}/1992/1505/fin@latest`,
+        },
+        {
+          uri: hank2007,
+          xml: docXml(
+            hank2007,
+            'Laki julkisista hankinnoista',
+            metaForce(false, '2007-06-01', '2017-01-01'),
+          ),
+          latestPath: `${statuteRoot}/2007/348/fin@latest`,
+        },
+      ]),
+    ]);
+    try {
+      const finRun = await runToolContract(lookupCitationTool, {
+        citations: [
+          'VahL 2:1',
+          'L saatavien perinnästä 4 §',
+          'Julkisuuslaki 24 §',
+          'julkisuuslain 24 §',
+          'Tasa-arvoL 7 §',
+          'Laki viranomaisten toiminnan julkisuudesta (julkisuuslaki) 24 §',
+          'VNA ympäristönsuojelusta 1 §',
+          'L TSL 7:3',
+          'L 55/2001 7:3',
+          'L Työsopimuslaki 7:3',
+          'PoliisiL 1 §',
+          'poliisil 1 §',
+          'Hankintalaki 14 §',
+        ],
+      });
+      expectTextParity(finRun);
+      const finResults = lookupCitationTool.output.parse(finRun.structuredContent).results;
+      expect(finResults[0]).toMatchObject({ status: 'found', number: '412/1974' });
+      expect(finResults[1]).toMatchObject({ status: 'found', number: '513/1999' });
+      expect(finResults[2]).toMatchObject({ status: 'found', number: '621/1999' });
+      expect(finResults[3]).toMatchObject({ status: 'found', number: '621/1999' });
+      expect(finResults[4]).toMatchObject({ status: 'found', number: '609/1986' });
+      expect(finResults[5]).toMatchObject({ status: 'found', number: '621/1999' });
+      expect(finResults[6]).toMatchObject({ status: 'found', number: '713/2014' });
+      expect(finResults[7]).toMatchObject({ status: 'found', number: '55/2001' });
+      expect(finResults[8]).toMatchObject({ status: 'found', number: '55/2001' });
+      expect(finResults[9]).toMatchObject({ status: 'found', number: '55/2001' });
+      // Batch dedup preserves case for …L so PoliisiL resolves while lowercase poliisil misses.
+      expect(finResults[10]).toMatchObject({ status: 'found', number: '872/2011' });
+      expect(finResults[11]).toMatchObject({ status: 'not_found', stage: 'lookup' });
+      // Multi-title short name Hankintalaki returns 3 candidates with "match this name." wording.
+      expect(finResults[12]).toMatchObject({
+        status: 'ambiguous',
+        guidance: expect.stringContaining('3 acts match this name.'),
+        candidates: [{ number: '1397/2016' }, { number: '1505/1992' }, { number: '348/2007' }],
+      });
+
+      // Explicit asof disambiguates Hankintalaki to the single act in force on that date.
+      const signal = new AbortController().signal;
+      expect(
+        await resolveStatute('Hankintalaki', 'consolidated', 'fin', signal, '2024-01-01'),
+      ).toMatchObject({ status: 'found', number: '1397/2016' });
+      expect(
+        await resolveStatute('Hankintalain', 'consolidated', 'fin', signal, '2010-01-01'),
+      ).toMatchObject({ status: 'found', number: '348/2007' });
+
+      // Swedish L + ang. expansion
+      const sweRun = await runToolContract(lookupCitationTool, {
+        language: 'swe',
+        citations: ['L ang. vissa grannskapsförhållanden 17 §'],
+      });
+      expectTextParity(sweRun);
+      expect(lookupCitationTool.output.parse(sweRun.structuredContent).results[0]).toMatchObject({
+        status: 'found',
+        number: '26/1920',
+      });
+
+      // filaw_list_reference stays offline, preserves abbreviations shape, adds Swedish aliases & 21 short_names.
+      const beforeRef = http.calls.length;
+      const refRun = await runToolContract(listReferenceTool, {});
+      expectTextParity(refRun);
+      const refData = listReferenceTool.output.parse(refRun.structuredContent);
+      expect(http.calls).toHaveLength(beforeRef);
+      expect(refData.abbreviations).toHaveLength(6);
+      expect(refData.abbreviations.find((a) => a.abbreviation === 'RL')?.aliases).toContain('SL');
+      expect(refData.abbreviations.find((a) => a.abbreviation === 'OK')?.aliases).toContain('RB');
+      expect(refData.abbreviations.find((a) => a.abbreviation === 'PL')?.aliases).toContain('GL');
+      expect(refData.abbreviations.find((a) => a.abbreviation === 'OYL')?.aliases).toContain('ABL');
+      expect(refData.abbreviations.find((a) => a.abbreviation === 'TSL')?.aliases).toContain(
+        'ArbetsavtalsL',
+      );
+      expect(refData.short_names).toHaveLength(21);
+      expect(refData.short_names.find((s) => s.name === 'Hankintalaki')?.titles).toEqual([
+        'Laki julkisista hankinnoista ja käyttöoikeussopimuksista',
+        'Laki julkisista hankinnoista',
+      ]);
+      const lint = validateDefinitions({ tools: [listReferenceTool, lookupCitationTool] });
+      expect(lint.errors).toEqual([]);
+      expect(lint.warnings).toEqual([]);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('preserves v0.6.0 citation-grammar replay matrix and handles combined #97/#98/#99/#101 forms', () => {
+    // 1. Collection prefixes
+    expect(parseStatuteCitation('SK 55/2001 7:3')).toEqual({
+      statute: '55/2001',
+      collection: 'as_enacted',
+      provisions: [{ chapter: '7', section: '3' }],
+    });
+    expect(parseStatuteCitation('L 55/2001 7:3')).toEqual({
+      statute: '55/2001',
+      collection: 'consolidated',
+      provisions: [{ chapter: '7', section: '3' }],
+    });
+    expect(parseStatuteCitation('L TSL 7:3')).toEqual({
+      statute: 'TSL',
+      collection: 'consolidated',
+      provisions: [{ chapter: '7', section: '3' }],
+    });
+    expect(parseStatuteCitation('L VahL 2:1')).toEqual({
+      statute: 'VahL',
+      collection: 'consolidated',
+      provisions: [{ chapter: '2', section: '1' }],
+    });
+    expect(parseStatuteCitation('L saatavien perinnästä 4 §')).toEqual({
+      statute: 'L saatavien perinnästä',
+      collection: 'consolidated',
+      provisions: [{ section: '4' }],
+    });
+    // 2. Combined #97 + #98 + #99 + #101 forms
+    expect(
+      parseStatuteCitation(
+        'Luonnonsuojelulaki (SSK 20.12.1996/1096) 65 § (5/2009) 1 ja 2 momentti sekä 66 § 1 momentti',
+      ),
+    ).toEqual({
+      statute: 'Luonnonsuojelulaki (SSK 20.12.1996/1096)',
+      collection: 'consolidated',
+      provisions: [
+        { section: '65', subsection: 1 },
+        { section: '65', subsection: 2 },
+        { section: '66', subsection: 1 },
+      ],
+      amendingActs: ['5/2009'],
+    });
+    expect(
+      parseStatuteCitation(
+        'Laki porovahinkojen korvaamisesta (porovahinkolaki, 987/2011) 1 § 1 ja 2 kohta',
+      ),
+    ).toEqual({
+      statute: 'Laki porovahinkojen korvaamisesta (porovahinkolaki, 987/2011)',
+      collection: 'consolidated',
+      provisions: [
+        { section: '1', item: 1 },
+        { section: '1', item: 2 },
+      ],
+    });
+    expect(
+      parseStatuteCitation(
+        'Työsopimuslaki 26.1.2001/55 7 luku 3 § (22.12.2025/1390) 1 ja 2 momenttia',
+      ),
+    ).toEqual({
+      statute: 'Työsopimuslaki 26.1.2001/55',
+      collection: 'consolidated',
+      provisions: [
+        { chapter: '7', section: '3', subsection: 1 },
+        { chapter: '7', section: '3', subsection: 2 },
+      ],
+      amendingActs: ['22.12.2025/1390'],
+    });
+    // 3. Detailed parse diagnosis: statute vs address misses
+    expect(parseStatuteCitationDetailed('RL 24 luku 9 § 3')).toEqual({
+      ok: false,
+      reason: 'address',
+    });
+    expect(parseStatuteCitationDetailed('TSL 7:1–3')).toEqual({
+      ok: false,
+      reason: 'address',
+    });
+    expect(parseStatuteCitationDetailed('Direktiivi 2006/112/EY 9 §')).toEqual({
+      ok: false,
+      reason: 'statute',
+    });
+    expect(parseStatuteCitationDetailed('Työsopimuslaki 31.2.2001/55 7:3')).toEqual({
+      ok: false,
+      reason: 'statute',
+    });
+    expect(parseStatuteCitationDetailed('(55/2001) 7 luvun 2 §')).toEqual({
+      ok: false,
+      reason: 'statute',
+    });
+  });
+
+  it('separates case-sensitive …L tokens with prefixes/parentheticals in lookup_citation batch dedup (V2-F6)', async () => {
+    const poliisi = `${statuteRoot}/2011/872/fin@20250001`;
+    const oyl = `${statuteRoot}/2006/624/fin@20260001`;
+    const docXml = (uri: string, title: string) =>
+      document(uri, `<preface><p><docTitle>${title}</docTitle></p></preface>`);
+    const q = (s: string) => new URLSearchParams({ titleContains: s }).toString();
+    const http = stubFinlex([
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&${q('Poliisilaki')}`,
+        respond: () => Response.json([{ akn_uri: poliisi }]),
+      },
+      {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&${q('Poliisilaki')}`,
+        respond: () => page(docXml(poliisi, 'Poliisilaki')),
+      },
+      {
+        match: `${base + statuteRoot}/2011/872/fin@latest`,
+        respond: () => new Response(docXml(poliisi, 'Poliisilaki')),
+      },
+      {
+        match: `${base + statuteRoot}/list?limit=10&langAndVersion=fin%40latest&sortBy=number&${q('Osakeyhtiölaki')}`,
+        respond: () => Response.json([{ akn_uri: oyl }]),
+      },
+      {
+        match: `${base + statuteRoot}?limit=10&langAndVersion=fin%40latest&sortBy=number&${q('Osakeyhtiölaki')}`,
+        respond: () => page(docXml(oyl, 'Osakeyhtiölaki')),
+      },
+      {
+        match: `${base + statuteRoot}/2006/624/fin@latest`,
+        respond: () => new Response(docXml(oyl, 'Osakeyhtiölaki')),
+      },
+      { match: /titleContains=/, respond: () => Response.json([]) },
+    ]);
+    try {
+      const run = await runToolContract(lookupCitationTool, {
+        citations: [
+          'poliisil',
+          'PoliisiL',
+          'PoliisiL 1 §',
+          'L poliisil',
+          'L PoliisiL',
+          'poliisil (vanha)',
+          'PoliisiL (vanha)',
+          'Osakeyhtiölaki',
+          'osakeyhtiölaki',
+        ],
+      });
+      expectTextParity(run);
+      const { results } = lookupCitationTool.output.parse(run.structuredContent);
+      expect(results.map((r) => (r.status === 'found' ? r.number : r.status))).toEqual([
+        'not_found',
+        '872/2011',
+        '872/2011',
+        'not_found',
+        '872/2011',
+        'not_found',
+        '872/2011',
+        '624/2006',
+        '624/2006',
+      ]);
+      // Mixed-case ordinary titles still dedup to one /list call for Osakeyhtiölaki.
+      const oylLists = http.calls.filter(
+        ({ request }) =>
+          request.url.includes('/statute-consolidated/list?') &&
+          request.url.includes('titleContains=Osakeyhti'),
+      );
+      expect(oylLists).toHaveLength(1);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('rejects EU/EC/EEC/Euratom and treaty prefixes (including nr/N:o/no./nro) at parse while keeping genuine Finnish and Swedish acts (V2-F7)', async () => {
+    const rejected = [
+      'Förordning (EG) nr 44/2001',
+      'Förordning (EG) nr 44/2001 1 §',
+      'Asetus (EU) nr 650/2012',
+      'Asetus (EY) N:o 44/2001',
+      'Asetus (ETY) N:o 3821/1985',
+      'Förordning (EEG) nr 1408/1971',
+      'Direktiivi (EU) 2016/680',
+      'Komission täytäntöönpanoasetus (EU) N:o 123/2014',
+      'Komission delegoitu asetus (EU) 2015/2446',
+      'Kommissionens genomförandeförordning (EU) nr 123/2014',
+      'Europaparlamentets och rådets förordning (EU) nr 650/2012',
+      'Euroopan parlamentin ja neuvoston asetus (EU, Euratom) 2018/1046',
+      'Asetus (Euratom) N:o 123/2014',
+      'SopS 18/1990',
+      'FördrS 18/1990',
+      'SopS N:o 18/1990',
+      'EU-asetus 650/2012',
+      'EG-förordning 44/2001',
+    ];
+    const http = stubFinlex([]);
+    try {
+      const run = await runToolContract(lookupCitationTool, { citations: rejected });
+      expectTextParity(run);
+      const { results } = lookupCitationTool.output.parse(run.structuredContent);
+      expect(results).toMatchObject(
+        rejected.map((citation) => ({
+          citation,
+          status: 'not_found',
+          found: false,
+          stage: 'parse',
+        })),
+      );
+      expect(http.calls).toHaveLength(0);
+    } finally {
+      http.restore();
+    }
+
+    // Positive controls: genuine Finnish/Swedish acts must STILL parse cleanly!
+    const accepted = [
+      ['Laki EU-ympäristömerkistä 832/2014', '832', '2014'],
+      ['Valtioneuvoston asetus 123/2020', '123', '2020'],
+      ['Asetus 123/2020', '123', '2020'],
+      ['Förordning 123/2020', '123', '2020'],
+      ['Statsrådets förordning 123/2020', '123', '2020'],
+      [
+        'Laki Euroopan unionin yhteisen kalastuspolitiikan kansallisesta täytäntöönpanosta 1048/2014',
+        '1048',
+        '2014',
+      ],
+    ] as const;
+    for (const [text, number, year] of accepted) {
+      expect(parsePrefixedStatute(text), text).toMatchObject({ number, year });
+      expect(parseStatuteCitation(text), text).toEqual({
+        statute: text,
+        collection: 'consolidated',
+      });
+    }
+  });
+});
+
+describe('new citation scanner linear timing (#97, #98, #99)', () => {
+  it.each<[string, (size: number) => string, (text: string) => unknown]>([
+    [
+      'provision list repeated separators and numbers',
+      (n) => `${'1, '.repeat(Math.ceil(n / 3)).slice(0, n)}x`,
+      parseProvisionList,
+    ],
+    [
+      'provision list unclosed amending parenthetical',
+      (n) => `1 § ${'('.repeat(n)}509/2014`,
+      parseProvisionList,
+    ],
+    [
+      'provision list repeated whitespace without separator',
+      (n) => `1 §${' '.repeat(n)}x`,
+      parseProvisionList,
+    ],
+    [
+      'provision list long line ending in break',
+      (n) => `${'§1 x'.repeat(Math.ceil(n / 4)).slice(0, n)}\ny`,
+      parseProvisionList,
+    ],
+    [
+      'provision list line breaks throughout',
+      (n) => `1 §${'  \r\n'.repeat(Math.ceil(n / 4)).slice(0, n)}1 momentti`,
+      parseProvisionList,
+    ],
+    [
+      'dated statute number repeated dots',
+      (n) => `${'1.'.repeat(Math.ceil(n / 2)).slice(0, n)}2001/55`,
+      parseDatedStatuteNumber,
+    ],
+    [
+      'dated statute number long line ending in break',
+      (n) => `${'§1 x'.repeat(Math.ceil(n / 4)).slice(0, n)}\ny`,
+      parseDatedStatuteNumber,
+    ],
+    [
+      'parenthesized statute unclosed openers',
+      (n) => `Laki ${'('.repeat(n)}55/2001)`,
+      parseParenthesizedStatute,
+    ],
+    [
+      'parenthesized statute repeated commas inside parens',
+      (n) => `Laki (${'a, '.repeat(Math.ceil(n / 3)).slice(0, n)}55/2001)`,
+      parseParenthesizedStatute,
+    ],
+    [
+      'parenthesized statute line breaks throughout',
+      (n) => `Laki${'  \r\n'.repeat(Math.ceil(n / 4)).slice(0, n)}(55/2001)`,
+      parseParenthesizedStatute,
+    ],
+    [
+      'prefixed statute repeated spaces and words',
+      (n) => `${'neuvoston '.repeat(Math.ceil(n / 10)).slice(0, n)}55/2001`,
+      parsePrefixedStatute,
+    ],
+    [
+      'prefixed statute line breaks throughout',
+      (n) => `Laki${'  \r\n'.repeat(Math.ceil(n / 4)).slice(0, n)}55/2001`,
+      parsePrefixedStatute,
+    ],
+    [
+      'statute citation repeated numeric tokens before §',
+      (n) => `${'a 1 '.repeat(Math.ceil(n / 4)).slice(0, n)}§`,
+      parseStatuteCitationDetailed,
+    ],
+    [
+      'treaty/EU prefix repeated openers with no closer',
+      (n) => `${'('.repeat(n)}EU`,
+      isTreatyOrEuPrefix,
+    ],
+    [
+      'treaty/EU prefix nested openers',
+      (n) => `${'('.repeat(Math.ceil(n / 2))}EU${')'.repeat(Math.floor(n / 2))}`,
+      isTreatyOrEuPrefix,
+    ],
+    [
+      'treaty/EU prefix overlapping multi-word prefixes',
+      (n) => `${'komission delegoitu '.repeat(Math.ceil(n / 20)).slice(0, n)}asetus nr`,
+      isTreatyOrEuPrefix,
+    ],
+    [
+      'treaty/EU prefix long line ending in break',
+      (n) => `${'§1 x'.repeat(Math.ceil(n / 4)).slice(0, n)}\ny`,
+      isTreatyOrEuPrefix,
+    ],
+    [
+      'treaty/EU prefix line breaks throughout',
+      (n) => `${'  \r\n'.repeat(Math.ceil(n / 4)).slice(0, n)}asetus (EU) nr`,
+      isTreatyOrEuPrefix,
     ],
   ])('scans %s in linear time', (_, make, scan) => expectLinearScan(make, scan), 0);
 });

@@ -12,9 +12,9 @@ import {
   isProposalCitation,
   parseDecisionCitation,
   parseProposalCitation,
-  parseStatuteCitation,
+  parseStatuteCitationDetailed,
 } from '../../../services/finlex/citation-grammar.js';
-import { getDocument, listDocuments } from '../../../services/finlex/client.js';
+import { getDocument, listDocuments, pageDocuments } from '../../../services/finlex/client.js';
 import {
   credit,
   decisionSummary,
@@ -62,7 +62,9 @@ const result = z
         notice: z
           .string()
           .optional()
-          .describe('Difference between the citation and the published decision number or date.'),
+          .describe(
+            'Resolution notice, such as a renamed statute title, a skipped amending-act parenthetical in a provision address, a Statute Book fallback limit, or a difference between the citation and the published decision number or date.',
+          ),
       })
       .describe('Citation resolved to one Finlex document.'),
     z
@@ -88,6 +90,8 @@ const result = z
 const decisionGuidance = 'Use filaw_search_decisions with the court, type, and year.';
 const proposalGuidance = 'Use filaw_search_government_proposals with title words or year.';
 const statuteGuidance = 'Use filaw_search_statutes with Finnish or Swedish title words.';
+const addressGuidance =
+  'Use a written or compact provision address such as 7:3, 7 luku 3 §, 27 § 1 ja 2 momentti, or 7 luku 3 § 2 mom. 1 kohta. Provision ranges are not supported.';
 
 async function lookup(
   citation: string,
@@ -98,7 +102,7 @@ async function lookup(
     collection: StatuteCollection,
   ) => Promise<StatuteResolution>,
 ): Promise<z.infer<typeof result>> {
-  const text = citation.trim();
+  const text = citation.normalize('NFC').trim();
   const miss = (stage: 'parse' | 'lookup', guidance: string) =>
     ({ citation, status: 'not_found', found: false, stage, guidance }) as const;
   const otherLanguage = language === 'fin' ? 'swe' : 'fin';
@@ -149,8 +153,11 @@ async function lookup(
     };
   }
 
-  const id = parseStatuteCitation(text);
-  if (!id) return miss('parse', statuteGuidance);
+  const parsed = parseStatuteCitationDetailed(text);
+  if (!parsed.ok) {
+    return miss('parse', parsed.reason === 'address' ? addressGuidance : statuteGuidance);
+  }
+  const id = parsed.citation;
   const resolved = await resolveStatuteOnce(id.statute, id.collection);
   if (resolved.status === 'not_found') {
     const guidance =
@@ -165,6 +172,14 @@ async function lookup(
 
   const title = documentTitle(resolved.doc);
   const page_url = finlexPageUrl(resolved.uri, language);
+  const amendingNotice =
+    id.amendingActs && id.amendingActs.length > 0
+      ? `Skipped amending-act ${id.amendingActs.length === 1 ? 'reference' : 'references'} ${id.amendingActs.map((act) => `(${act})`).join(', ')} in provision address.`
+      : undefined;
+  const noticeParts = [resolved.notice, amendingNotice].filter((part): part is string =>
+    Boolean(part),
+  );
+  const notice = noticeParts.length > 0 ? noticeParts.join(' ') : undefined;
   return {
     citation,
     status: 'found',
@@ -181,6 +196,7 @@ async function lookup(
         provisions: id.provisions,
       },
     }),
+    ...(notice && { notice }),
   };
 }
 
@@ -195,7 +211,7 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
       .array(z.string())
       .min(1)
       .describe(
-        'Written citations such as 55/2001, SK 55/2001, TSL 7:3, HE 158/2025 vp, or ECLI:FI:KKO:2024:12. Processes the first 25 and returns the rest in deferred.',
+        'Written citations such as 55/2001, 26.1.2001/55, SK 13.6.2024/318, TSL 7:3, VahL 2:1, HE 158/2025 vp, or ECLI:FI:KKO:2024:12. Processes the first 25 and returns the rest in deferred.',
       ),
     language: inputLanguage.describe('Finnish (fin) or Swedish (swe) source expression.'),
   }),
@@ -240,51 +256,64 @@ export const lookupCitationTool = tool('filaw_lookup_citation', {
   ],
   async handler(input, ctx) {
     const { selected, continuation } = readBatch(input.citations, 25);
-    const pendingDocuments = new Map<string, Promise<Element | undefined>>();
-    const fetchDocument = (path: string) => {
-      const key = expressionKey(documentPath(path) ?? path);
-      const active = pendingDocuments.get(key);
-      if (active) return active;
-      const promise = getDocument(path, ctx.signal);
-      pendingDocuments.set(key, promise);
-      return promise;
-    };
-    const pendingLists = new Map<string, ReturnType<typeof listDocuments>>();
-    const fetchList: typeof listDocuments = (type, params, signal, options) => {
-      const key = collectionUrl(type, params, true).href;
-      const active = pendingLists.get(key);
-      if (active) return active;
-      const promise = listDocuments(type, params, signal, options);
-      pendingLists.set(key, promise);
-      return promise;
-    };
-    const pendingStatutes = new Map<string, Promise<StatuteResolution>>();
-    const resolveStatuteOnce = (statute: string, collection: StatuteCollection) => {
-      const key = `${collection}\0${statute.trim().toLowerCase()}`;
-      const active = pendingStatutes.get(key);
-      if (active) return active;
-      const promise = resolveStatute(
-        statute,
-        collection,
-        input.language,
-        ctx.signal,
-        undefined,
-        fetchDocument,
-        fetchList,
-      );
-      pendingStatutes.set(key, promise);
-      return promise;
-    };
-    const unique = new Map<string, Promise<z.infer<typeof result>>>();
-    const results = await Promise.all(
-      selected.map((citation) => {
-        const active = unique.get(citation);
+    const dedup = <Args extends unknown[], R>(
+      keyOf: (...args: Args) => string,
+      fn: (...args: Args) => Promise<R>,
+    ) => {
+      const pending = new Map<string, Promise<R>>();
+      return (...args: Args): Promise<R> => {
+        const key = keyOf(...args);
+        const active = pending.get(key);
         if (active) return active;
-        const pending = lookup(citation, input.language, fetchDocument, resolveStatuteOnce);
-        unique.set(citation, pending);
-        return pending;
-      }),
+        const promise = fn(...args);
+        pending.set(key, promise);
+        return promise;
+      };
+    };
+    type DocumentFetchOptions = {
+      minVersion?: string;
+      retries?: number;
+      attemptTimeoutMs?: number;
+    };
+    const fetchDocument = dedup(
+      (path: string, _signal?: AbortSignal, options?: DocumentFetchOptions) =>
+        `${expressionKey(documentPath(path) ?? path)}\0${options?.minVersion ?? ''}\0${options?.retries ?? ''}`,
+      (path: string, signal?: AbortSignal, options?: DocumentFetchOptions) =>
+        getDocument(path, signal ?? ctx.signal, options),
     );
+    const fetchList: typeof listDocuments = dedup(
+      (type, params) => collectionUrl(type, params, true).href,
+      listDocuments,
+    );
+    const fetchPage: typeof pageDocuments = dedup(
+      (type, params) => collectionUrl(type, params, false).href,
+      pageDocuments,
+    );
+    const resolveStatuteOnce = dedup(
+      (statute: string, collection: StatuteCollection) => {
+        const normalized = statute.normalize('NFC').trim().replace(/\s+/gu, ' ');
+        const dedupSelector = /\p{Ll}L(?=$|\s|\()/u.test(normalized)
+          ? normalized
+          : normalized.toLowerCase();
+        return `${collection}\0${dedupSelector}`;
+      },
+      (statute, collection) =>
+        resolveStatute(
+          statute,
+          collection,
+          input.language,
+          ctx.signal,
+          undefined,
+          fetchDocument,
+          fetchList,
+          fetchPage,
+        ),
+    );
+    const lookupOnce = dedup(
+      (citation: string) => citation,
+      (citation) => lookup(citation, input.language, fetchDocument, resolveStatuteOnce),
+    );
+    const results = await Promise.all(selected.map(lookupOnce));
     return {
       results,
       source: credit,

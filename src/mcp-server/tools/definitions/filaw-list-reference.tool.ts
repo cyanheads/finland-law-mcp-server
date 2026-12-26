@@ -14,6 +14,7 @@ import {
   provisionGrammar,
   statuteAliases,
   statuteCategories,
+  statuteShortNames,
   statuteSlugs,
   statuteTypes,
   swedishDecisionPrefixes,
@@ -84,6 +85,20 @@ export const listReferenceTool = tool('filaw_list_reference', {
           .describe('One recognized act abbreviation.'),
       )
       .describe('Server-maintained abbreviations and inflections.'),
+    short_names: z
+      .array(
+        z
+          .object({
+            name: z.string().describe('Recognized court abbreviation or common statute name.'),
+            titles: z
+              .array(z.string())
+              .describe('Exact Finlex titles searched when resolving this name.'),
+          })
+          .describe('One recognized short name and the exact Finlex titles it expands to.'),
+      )
+      .describe(
+        'Short names and common names resolved by exact-title lookup across matching acts.',
+      ),
     ecli: z
       .array(
         z
@@ -134,7 +149,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
         {
           kind: 'statute',
           example: '55/2001',
-          rule: 'Number/year. L selects consolidated text, and SK selects the Statute Book text.',
+          rule: 'Number/year or dated D.M.YYYY/N (such as 26.1.2001/55). L selects consolidated text, and SK selects the Statute Book text.',
         },
         {
           kind: 'legacy statute',
@@ -199,6 +214,10 @@ export const listReferenceTool = tool('filaw_list_reference', {
         aliases: [...aliases],
         number,
       })),
+      short_names: statuteShortNames.map(({ name, titles }) => ({
+        name,
+        titles: [...titles],
+      })),
       ecli: (['KKO', 'KHO'] as const).map((court) => ({
         court,
         pattern: `ECLI:FI:${court}:YYYY:N`,
@@ -206,7 +225,7 @@ export const listReferenceTool = tool('filaw_list_reference', {
       })),
       search: {
         keywords:
-          'Finlex keywords are exact labels. Find a label on a related document. Statute and decision searches also try initial capitalization if the lowercase query is empty.',
+          'Finlex keywords are exact labels; write å, ä, and ö as published in both titles and keywords. Find a label on a related document. Statute and decision searches also try initial capitalization if the lowercase query is empty.',
         order:
           'Default order is number (oldest first by year and number). Set order to recently_changed for newest Finlex record changes first; modified records when Finlex last changed the entry, not when the document was decided or issued. Filter by exact issue date with issued_on (YYYY-MM-DD).',
         cursor:

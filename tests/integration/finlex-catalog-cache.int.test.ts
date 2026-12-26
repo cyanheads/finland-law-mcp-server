@@ -63,6 +63,10 @@ function catalogFixture(number: number, notes = new Map<number, string>()) {
         return cursor ? finalPage(request) : Response.json(firstPage);
       },
     },
+    {
+      match: /\/statute-consolidated\?/,
+      respond: () => snapshot(current),
+    },
   ]);
   return {
     statute: `${number}/2001`,
@@ -732,6 +736,14 @@ it('reuses one work-keyed version catalog across fin and swe while returning eac
         ]);
       },
     },
+    {
+      match: /\/statute-consolidated\?/,
+      respond: (request) => {
+        const langAndVersion = new URL(request.url).searchParams.get('langAndVersion');
+        return doc(langAndVersion?.startsWith('swe@') ? sweUri(currentSwe) : finUri('20240011'));
+      },
+    },
+    { match: /\/statute\/list\?/, respond: () => Response.json([]) },
   ]);
 
   const finRun = await runToolContract(filawListAmendments, {

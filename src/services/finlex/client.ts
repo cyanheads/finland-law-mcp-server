@@ -34,12 +34,16 @@ const documents = new Map<string, CachedDocument>();
 const latest = new Map<string, { key: string; expiresAt: number }>();
 let cachedSourceBytes = 0;
 
-function readCache(path: string): Element | undefined {
+function readCache(path: string, minVersion?: string): Element | undefined {
   const now = Date.now();
   let key = path;
   if (path.endsWith('@latest')) {
     const resolved = latest.get(path);
     if (!resolved || resolved.expiresAt <= now) return undefined;
+    if (minVersion) {
+      const cachedLabel = resolved.key.slice(resolved.key.lastIndexOf('@') + 1);
+      if (cachedLabel && cachedLabel < minVersion) return undefined;
+    }
     key = resolved.key;
   }
   const entry = documents.get(key);
@@ -107,13 +111,14 @@ function parsedKey(node: Element): string {
 export async function getDocument(
   uri: string,
   signal: AbortSignal,
-  options: { attemptTimeoutMs?: number } = {},
+  options: { retries?: number; attemptTimeoutMs?: number; minVersion?: string } = {},
 ): Promise<Element | undefined> {
   signal.throwIfAborted();
   const path = documentPath(uri);
   if (!path) throw invalidParams('Expected a supported Finlex expression URI.');
   const key = expressionKey(path);
-  const cached = readCache(key);
+  const { minVersion, ...requestOptions } = options;
+  const cached = readCache(key, minVersion);
   if (cached) return cached;
   return await request<Element | undefined>(
     documentUrl(path),
@@ -133,7 +138,7 @@ export async function getDocument(
         throw sourceShapeError('Finlex returned a different expression than requested.');
       return rememberDocument(resolved, node, sizeBytes, { alias });
     },
-    { onMissing: () => undefined, limitBytes: responseLimits.expression, ...options },
+    { onMissing: () => undefined, limitBytes: responseLimits.expression, ...requestOptions },
   );
 }
 
@@ -195,13 +200,9 @@ export async function pageDocuments(
         return { key, node };
       });
       for (const { key, node } of keyed) {
-        const expression = key.slice(key.lastIndexOf('/') + 1);
-        const alias = `${key.slice(0, key.lastIndexOf('@') + 1)}latest`;
         // Charge the full page as an upper bound on the cached expression's source size.
-        rememberDocument(key, node, sizeBytes, {
-          fromPage: true,
-          alias: params.langAndVersion === `${expression.split('@')[0]}@latest` ? alias : undefined,
-        });
+        // Never bind @latest from list pages: titleContains pages can serve superseded versions.
+        rememberDocument(key, node, sizeBytes, { fromPage: true });
       }
       return nodes;
     },
