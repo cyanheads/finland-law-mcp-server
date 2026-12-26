@@ -4,13 +4,16 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import type { Element } from '@xmldom/xmldom';
+import { getDocument } from '../../../services/finlex/client.js';
 import {
   credit,
   documentTitle,
   keywords,
   referencedLabel,
 } from '../../../services/finlex/document-metadata.js';
+import { isRenamedAct } from '../../../services/finlex/identity.js';
 import { documentPath, finlexPageUrl } from '../../../services/finlex/routes.js';
 import {
   changeStatus,
@@ -35,6 +38,12 @@ const statuteRow = z.object({
   uri: z.string().describe('Exact Finlex expression URI.'),
   page_url: z.string().optional().describe('Human-readable Finlex web page URL for this statute.'),
   title: z.string().optional().describe('Title in the requested language.'),
+  matched_title: z
+    .string()
+    .optional()
+    .describe(
+      'Former statute title that matched the title search when the act has since been renamed; title and other fields reflect the current consolidated expression.',
+    ),
   type: z.string().optional().describe('Statute type recorded by Finlex.'),
   is_in_force: z.boolean().optional().describe('Finlex in-force metadata for this expression.'),
   latest_served_version: z
@@ -62,9 +71,11 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
     collection: blankAsUndefined(
       z.enum(['consolidated', 'as_enacted']).default('consolidated'),
     ).describe('Consolidated statutes or the Statute Book as enacted.'),
-    title: searchText.describe('Case-insensitive Finnish or Swedish title substring.'),
+    title: searchText.describe(
+      'Case-insensitive Finnish or Swedish title substring. Write å, ä, and ö as published. Consolidated titles in Finlex can contain embedded line breaks or non-breaking spaces that break multi-word substring matches; if a multi-word search misses acts, try collection: "as_enacted" or one distinctive word.',
+    ),
     keyword: searchText.describe(
-      'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
+      'Exact Finlex keyword label. Write å, ä, and ö as published. The first page also tries initial capitalization if there are no matches.',
     ),
     category: blankAsUndefined(
       z.enum(Object.keys(statuteCategories) as (keyof typeof statuteCategories)[]).optional(),
@@ -167,33 +178,105 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
       },
       ctx.signal,
     );
-    const items = rows.map(({ node, fromPage, change_status, modified }) => {
-      const uri = expressionUri(node);
-      const [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
-      if (!year || !number)
-        throw sourceShapeError('Finlex returned a statute without a year and number.');
-      const page_url = finlexPageUrl(uri);
-      const force = attr(first(first(node, 'proprietary'), 'isInForce'), 'value');
-      const hasText = statuteHasText(node);
-      const pdfStubFromPage =
-        !hasText && fromPage && attr(first(node, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
-      return {
-        number: `${number}/${year}`,
-        uri,
-        ...(page_url && { page_url }),
-        title: documentTitle(node),
-        type: referencedLabel(node, 'typeStatute'),
-        is_in_force: force === 'true' ? true : force === 'false' ? false : undefined,
-        latest_served_version: input.collection === 'consolidated' ? statuteLabel(uri) : undefined,
-        keywords: keywords(node),
-        ...(pdfStubFromPage ? {} : { has_text: hasText }),
-        ...(modified !== undefined && { modified }),
-        change_status,
-      };
-    });
+    const checkRenamed = input.collection === 'consolidated' && input.title !== undefined;
+    const resolvedRows = await Promise.all(
+      rows.map(async ({ node, fromPage, change_status, modified }) => {
+        let uri = expressionUri(node);
+        let [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
+        if (!year || !number)
+          throw sourceShapeError('Finlex returned a statute without a year and number.');
+        let current = node;
+        let currentFromPage = fromPage;
+        let matchedTitle: string | undefined;
+        let unrefreshedNumber: string | undefined;
+        if (checkRenamed && isRenamedAct(node)) {
+          const listedTitle = documentTitle(node);
+          const latestPath = `/akn/fi/act/${statuteSlugs.consolidated}/${year}/${number}/${input.language}@latest`;
+          const minVersion = statuteLabel(uri);
+          let latestNode: Element | undefined;
+          try {
+            latestNode = await getDocument(latestPath, ctx.signal, {
+              ...(minVersion && { minVersion }),
+              retries: 0,
+            });
+          } catch (error) {
+            ctx.signal.throwIfAborted();
+            if (
+              (error instanceof Error && error.name === 'AbortError') ||
+              (error instanceof McpError && error.code === JsonRpcErrorCode.RequestCancelled)
+            ) {
+              throw error;
+            }
+          }
+          if (latestNode) {
+            current = latestNode;
+            currentFromPage = false;
+            uri = expressionUri(latestNode);
+            [year, number] = documentPath(uri)?.split('/').slice(-3) ?? [];
+            if (!year || !number)
+              throw sourceShapeError('Finlex returned a statute without a year and number.');
+            const currentTitle = documentTitle(latestNode);
+            if (
+              listedTitle &&
+              currentTitle &&
+              listedTitle.replace(/\s+/gu, ' ').trim().toLowerCase() !==
+                currentTitle.replace(/\s+/gu, ' ').trim().toLowerCase()
+            ) {
+              matchedTitle = listedTitle;
+            }
+          } else {
+            unrefreshedNumber = `${number}/${year}`;
+          }
+        }
+        const page_url = finlexPageUrl(uri);
+        const force = attr(first(first(current, 'proprietary'), 'isInForce'), 'value');
+        const hasText = statuteHasText(current);
+        const pdfStubFromPage =
+          !hasText &&
+          currentFromPage &&
+          attr(first(current, 'FRBRformat'), 'value')?.toLowerCase() === 'pdf';
+        return {
+          unrefreshedNumber,
+          item: {
+            number: `${number}/${year}`,
+            uri,
+            ...(page_url && { page_url }),
+            title: documentTitle(current),
+            ...(matchedTitle && { matched_title: matchedTitle }),
+            type: referencedLabel(current, 'typeStatute'),
+            is_in_force: force === 'true' ? true : force === 'false' ? false : undefined,
+            latest_served_version:
+              input.collection === 'consolidated' ? statuteLabel(uri) : undefined,
+            keywords: keywords(current),
+            ...(pdfStubFromPage ? {} : { has_text: hasText }),
+            ...(modified !== undefined && { modified }),
+            change_status,
+          },
+        };
+      }),
+    );
+    const items = resolvedRows.map(({ item }) => item);
+    const unrefreshedRenamed = resolvedRows
+      .map(({ unrefreshedNumber }) => unrefreshedNumber)
+      .filter((value): value is string => value !== undefined);
+    if (unrefreshedRenamed.length > 0) {
+      notices.push(
+        `Could not refresh @latest for renamed ${unrefreshedRenamed.length === 1 ? 'act' : 'acts'} ${unrefreshedRenamed.join(', ')}; returned row metadata reflects the matched list version rather than a verified @latest expression.`,
+      );
+    }
     if (items.some((item) => item.has_text === false)) {
       notices.push(
         'Finlex returned title-only records. For title searches, a nominative form such as työsopimuslaki may also find other expressions.',
+      );
+    }
+    if (
+      input.collection === 'consolidated' &&
+      input.title !== undefined &&
+      /\s/u.test(input.title) &&
+      !next_cursor
+    ) {
+      notices.push(
+        'Consolidated titles in Finlex can contain embedded line breaks or non-breaking spaces that cause multi-word title searches to miss matching acts. To check for missed acts, retry with collection: "as_enacted" or search by one distinctive word.',
       );
     }
     if (items.length === 0) {
@@ -203,7 +286,7 @@ export const searchStatutesTool = tool('filaw_search_statutes', {
           ? 'This continuation page has no further matches.'
           : unlistedType
             ? 'No matches for these filters. Check statute_type against filaw_list_reference or retry without the type filter.'
-            : 'Titles are Finnish or Swedish substrings. Try an exact Finlex keyword, relax the in-force filter, or use filaw_lookup_citation for a known number.',
+            : 'Titles are Finnish or Swedish substrings; write å, ä, and ö as published. Try an exact Finlex keyword, relax the in-force filter, or use filaw_lookup_citation for a known number.',
       );
     }
     return { items, limit, next_cursor, source: credit, ...(notices.length > 0 && { notices }) };

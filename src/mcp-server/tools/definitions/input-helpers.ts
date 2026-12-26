@@ -7,9 +7,11 @@ import { z } from '@cyanheads/mcp-ts-core';
 
 const arrayDisallowedSeparators = /[,\n\v\f\r\x85\p{Zl}\p{Zp}]/u;
 
-/** Convert empty or whitespace-only strings to `undefined`, leaving other values untouched. */
+/** Convert empty or whitespace-only strings to `undefined` and compose other strings to NFC. */
 function blankToUndefined(value: unknown): unknown {
-  return typeof value === 'string' && value.trim() === '' ? undefined : value;
+  if (typeof value !== 'string') return value;
+  const normalized = value.normalize('NFC');
+  return normalized.trim() === '' ? undefined : normalized;
 }
 
 /**

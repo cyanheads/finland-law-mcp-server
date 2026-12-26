@@ -27,7 +27,9 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
     'Find government proposals by Finnish or Swedish title substring, year, exact issue date, or publication change date. Results default to oldest first by year and number; set order to recently_changed for newest Finlex record changes first (modified is when Finlex last changed the record, not when the proposal was issued). Use filaw_get_government_proposal to read a proposal.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: searchFilters.extend({
-    title: searchText.describe('Case-insensitive Finnish or Swedish title substring.'),
+    title: searchText.describe(
+      'Case-insensitive Finnish or Swedish title substring. Write å, ä, and ö as published. Proposal titles in Finlex can contain extra spaces or embedded line breaks that break multi-word substring matches; if a multi-word search misses proposals, try one distinctive word.',
+    ),
   }),
   output: z.object({
     ...searchPageFields,
@@ -92,11 +94,16 @@ export const searchGovernmentProposalsTool = tool('filaw_search_government_propo
       },
       ctx.signal,
     );
+    if (input.title !== undefined && /\s/u.test(input.title) && !next_cursor) {
+      notices.push(
+        'Government proposal titles in Finlex can contain extra spaces or embedded line breaks that cause multi-word title searches to miss matching proposals. To check for missed proposals, retry with one distinctive word.',
+      );
+    }
     if (rows.length === 0) {
       notices.push(
         input.cursor
           ? 'This continuation page has no further matches.'
-          : 'Try a Finnish or Swedish title substring such as työsopimuslain. Use filaw_get_statute for proposals linked to a known statute.',
+          : 'Try a Finnish or Swedish title substring such as työsopimuslain; write å, ä, and ö as published. Use filaw_get_statute for proposals linked to a known statute.',
       );
     }
     return {

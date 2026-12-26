@@ -22,7 +22,9 @@ import {
   blankPositiveDate,
   blankStringArray,
 } from '@/mcp-server/tools/definitions/input-helpers.js';
+import { getDocument } from '@/services/finlex/client.js';
 import { collectionUrl, finlexPageUrl } from '@/services/finlex/routes.js';
+import { expressionUri } from '@/services/finlex/xml.js';
 import {
   base,
   courtRoot,
@@ -1269,5 +1271,475 @@ describe('Finlex search contracts', () => {
     const lint = validateDefinitions({ tools: ownedTools });
     expect(lint.errors).toEqual([]);
     expect(lint.warnings).toEqual([]);
+  });
+
+  it('re-fetches @latest for renamed consolidated acts on title search without poisoning @latest cache (#96)', async () => {
+    const root = '/akn/fi/act/statute-consolidated';
+    const oldUri = `${root}/2014/917/fin@20171115`;
+    const latestUri = `${root}/2014/917/fin@20260527`;
+    const latestPath = `${root}/2014/917/fin@latest`;
+    // Grounded in live Finlex captures 01-96 and 02-96 for 917/2014 (direct + nested noteEditorial).
+    const renamedMeta =
+      '<references source="#organization_fi.finlex"><TLCConcept eId="act" showAs="Laki"/></references><proprietary source="#organization_fi.finlex"><finlex:typeStatute refersTo="#act"/><finlex:isInForce value="true"/><finlex:inForce><finlex:dateEntryIntoForce date="2015-01-01"/><finlex:noteEditorial>osittain myöhemmin, ks. 351 §</finlex:noteEditorial></finlex:inForce><finlex:noteEditorial>nimike muutettu L:lla 68/2018</finlex:noteEditorial></proprietary>';
+    const oldXml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRExpression><FRBRuri value="${oldUri}"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification>${renamedMeta}</meta><preface><p><docTitle>Tietoyhteiskuntakaari</docTitle></p></preface><body><p>Vanha teksti.</p></body></act></akomaNtoso>`;
+    const latestXml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRExpression><FRBRuri value="${latestUri}"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification>${renamedMeta}</meta><preface><p><docTitle>Laki sähköisen viestinnän palveluista</docTitle></p></preface><body><p>Nykyinen teksti.</p></body></act></akomaNtoso>`;
+    const unrenamedUri = `${root}/2001/55/fin@20260412`;
+    // Direct non-rename noteEditorial ("sis. liite") + nested noteEditorial must not trigger @latest re-fetch.
+    const unrenamedXml = `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRExpression><FRBRuri value="${unrenamedUri}"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><proprietary source="#organization_fi.finlex"><finlex:isInForce value="true"/><finlex:noteEditorial>sis. liite</finlex:noteEditorial><finlex:amendedBy><finlex:statuteReference><finlex:noteEditorial>nimike muutettu</finlex:noteEditorial></finlex:statuteReference></finlex:amendedBy></proprietary></meta><preface><p><docTitle>Työsopimuslaki</docTitle></p></preface><body><p>Teksti.</p></body></act></akomaNtoso>`;
+
+    const queryFormer =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&titleContains=Tietoyhteiskuntakaari';
+    const queryFormerNext = `${queryFormer}&lastSeen=${encodeURIComponent(oldUri)}`;
+    const queryCurrent =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&titleContains=Laki+s%C3%A4hk%C3%B6isen+viestinn%C3%A4n+palveluista';
+    const queryUnrenamed =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&titleContains=Ty%C3%B6sopimuslaki';
+    const queryNonTitle =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&startYear=2014&endYear=2014';
+
+    http.route(
+      {
+        match: `${base + root}/list?${queryFormer}`,
+        respond: Response.json([{ akn_uri: oldUri }]),
+      },
+      { match: `${base + root}?${queryFormer}`, respond: page(oldXml) },
+      { match: `${base + root}/list?${queryFormerNext}`, respond: Response.json([]) },
+      {
+        match: `${base + root}/list?${queryCurrent}`,
+        respond: Response.json([{ akn_uri: latestUri }]),
+      },
+      { match: `${base + root}?${queryCurrent}`, respond: page(latestXml) },
+      {
+        match: `${base + root}/list?${queryUnrenamed}`,
+        respond: Response.json([{ akn_uri: unrenamedUri }]),
+      },
+      { match: `${base + root}?${queryUnrenamed}`, respond: page(unrenamedXml) },
+      {
+        match: `${base + root}/list?${queryNonTitle}`,
+        respond: Response.json([{ akn_uri: latestUri }]),
+      },
+      { match: `${base + root}?${queryNonTitle}`, respond: page(latestXml) },
+      { match: base + latestPath, respond: new Response(latestXml) },
+    );
+
+    // 1. Former-title search re-fetches @latest, sets matched_title, and binds next_cursor to /list URI.
+    const former = await runToolContract(searchStatutesTool, {
+      title: 'Tietoyhteiskuntakaari',
+      limit: 1,
+    });
+    expectTextParity(former);
+    const formerData = searchStatutesTool.output.parse(former.structuredContent);
+    expect(formerData.items).toEqual([
+      {
+        number: '917/2014',
+        uri: latestUri,
+        page_url: 'https://www.finlex.fi/fi/lainsaadanto/2014/917',
+        title: 'Laki sähköisen viestinnän palveluista',
+        matched_title: 'Tietoyhteiskuntakaari',
+        type: 'Laki',
+        is_in_force: true,
+        latest_served_version: '20260527',
+        keywords: [],
+        has_text: true,
+      },
+    ]);
+    expect(formerData.next_cursor).toEqual(expect.any(String));
+    // Continuation uses oldUri (from /list), not latestUri.
+    const nextRun = await runToolContract(searchStatutesTool, {
+      title: 'Tietoyhteiskuntakaari',
+      limit: 1,
+      cursor: formerData.next_cursor,
+    });
+    expectTextParity(nextRun);
+    expect(searchStatutesTool.output.parse(nextRun.structuredContent).items).toEqual([]);
+
+    // 2. Current-title search on a renamed act omits matched_title when title matches @latest.
+    const current = await runToolContract(searchStatutesTool, {
+      title: 'Laki sähköisen viestinnän palveluista',
+      limit: 1,
+    });
+    expectTextParity(current);
+    const currentData = searchStatutesTool.output.parse(current.structuredContent);
+    expect(currentData.items[0]?.title).toBe('Laki sähköisen viestinnän palveluista');
+    expect(currentData.items[0]?.matched_title).toBeUndefined();
+
+    // 3. Unrenamed act in title search and non-title search incur zero extra @latest fetches.
+    const beforeUnrenamed = http.calls.length;
+    const unrenamed = await runToolContract(searchStatutesTool, {
+      title: 'Työsopimuslaki',
+      limit: 1,
+    });
+    expectTextParity(unrenamed);
+    expect(http.calls.slice(beforeUnrenamed)).toHaveLength(2);
+
+    const beforeNonTitle = http.calls.length;
+    const nonTitle = await runToolContract(searchStatutesTool, {
+      start_year: 2014,
+      end_year: 2014,
+      limit: 1,
+    });
+    expectTextParity(nonTitle);
+    expect(http.calls.slice(beforeNonTitle)).toHaveLength(2);
+  });
+
+  it('emits last-page multi-word title notices only when !next_cursor on consolidated statutes and proposals (#107)', async () => {
+    const consRoot = '/akn/fi/act/statute-consolidated';
+    const enactedRoot = '/akn/fi/act/statute';
+    const s1 = `${consRoot}/2020/124/fin@20200124`;
+    const s2 = `${consRoot}/2020/175/fin@20200175`;
+    const e1 = `${enactedRoot}/2020/124/fin@`;
+    const p1 = `${proposalRoot}/2001/89/fin@`;
+    const qStatute =
+      'limit=1&langAndVersion=fin%40latest&sortBy=number&titleContains=valmiuslain+87';
+    const qStatuteP2 = `${qStatute}&lastSeen=${encodeURIComponent(s1)}`;
+    const qEnacted = 'limit=5&langAndVersion=fin%40&sortBy=number&titleContains=valmiuslain+87';
+    const qProposal =
+      'limit=1&langAndVersion=fin%40&sortBy=number&titleContains=laiksi+kuluttajansuojalain';
+    const qProposalP2 = `${qProposal}&lastSeen=${encodeURIComponent(p1)}`;
+
+    http.route(
+      { match: `${base + consRoot}/list?${qStatute}`, respond: Response.json([{ akn_uri: s1 }]) },
+      {
+        match: `${base + consRoot}?${qStatute}`,
+        respond: page(
+          expression(
+            s1,
+            '<preface><docTitle>Asetus valmiuslain 87</docTitle></preface><body><p>A</p></body>',
+          ),
+        ),
+      },
+      { match: `${base + consRoot}/list?${qStatuteP2}`, respond: Response.json([]) },
+      {
+        match: `${base + enactedRoot}/list?${qEnacted}`,
+        respond: Response.json([{ akn_uri: e1 }]),
+      },
+      {
+        match: `${base + enactedRoot}?${qEnacted}`,
+        respond: page(
+          expression(
+            e1,
+            '<preface><docTitle>Asetus valmiuslain 87</docTitle></preface><body><p>A</p></body>',
+          ),
+        ),
+      },
+      {
+        match: `${base + proposalRoot}/list?${qProposal}`,
+        respond: Response.json([{ akn_uri: p1 }]),
+      },
+      {
+        match: `${base + proposalRoot}?${qProposal}`,
+        respond: page(
+          expression(
+            p1,
+            '<preface><docTitle>Hallituksen esitys Eduskunnalle laiksi kuluttajansuojalain  muuttamisesta</docTitle></preface><mainBody><p>A</p></mainBody>',
+          ),
+        ),
+      },
+      { match: `${base + proposalRoot}/list?${qProposalP2}`, respond: Response.json([]) },
+    );
+
+    // Consolidated intermediate page (has next_cursor) must NOT emit the line-break notice.
+    const statP1 = await runToolContract(searchStatutesTool, {
+      title: 'valmiuslain 87',
+      limit: 1,
+    });
+    expectTextParity(statP1);
+    const statP1Data = searchStatutesTool.output.parse(statP1.structuredContent);
+    expect(statP1Data.next_cursor).toEqual(expect.any(String));
+    expect(statP1Data.notices).toBeUndefined();
+
+    // Consolidated final page (!next_cursor) MUST emit the line-break notice mentioning as_enacted.
+    const statP2 = await runToolContract(searchStatutesTool, {
+      title: 'valmiuslain 87',
+      limit: 1,
+      cursor: statP1Data.next_cursor,
+    });
+    expectTextParity(statP2);
+    const statP2Data = searchStatutesTool.output.parse(statP2.structuredContent);
+    expect(statP2Data.next_cursor).toBeUndefined();
+    expect(statP2Data.notices?.some((n) => n.includes('as_enacted'))).toBe(true);
+
+    // as_enacted multi-word search must NOT emit the consolidated line-break notice.
+    const enactedRun = await runToolContract(searchStatutesTool, {
+      collection: 'as_enacted',
+      title: 'valmiuslain 87',
+      limit: 5,
+    });
+    expectTextParity(enactedRun);
+    expect(searchStatutesTool.output.parse(enactedRun.structuredContent).notices).toBeUndefined();
+
+    // Proposal intermediate page omits notice; final page emits notice mentioning one distinctive word.
+    const propP1 = await runToolContract(searchGovernmentProposalsTool, {
+      title: 'laiksi kuluttajansuojalain',
+      limit: 1,
+    });
+    expectTextParity(propP1);
+    const propP1Data = searchGovernmentProposalsTool.output.parse(propP1.structuredContent);
+    expect(propP1Data.next_cursor).toEqual(expect.any(String));
+    expect(propP1Data.notices).toBeUndefined();
+
+    const propP2 = await runToolContract(searchGovernmentProposalsTool, {
+      title: 'laiksi kuluttajansuojalain',
+      limit: 1,
+      cursor: propP1Data.next_cursor,
+    });
+    expectTextParity(propP2);
+    const propP2Data = searchGovernmentProposalsTool.output.parse(propP2.structuredContent);
+    expect(propP2Data.notices?.some((n) => n.includes('distinctive word'))).toBe(true);
+    void s2;
+  });
+
+  it('retries collapsed title whitespace on page 1, persists it in cursor alongside keyword capitalization, and mentions å/ä/ö (#108)', async () => {
+    const consRoot = '/akn/fi/act/statute-consolidated';
+    const uri1 = `${consRoot}/2020/10/fin@20200010`;
+    const uri2 = `${consRoot}/2020/11/fin@20200011`;
+    const baseFilter = 'limit=1&langAndVersion=fin%40latest&sortBy=number';
+    const rawTitle = 'laki  työ- ja elinkeinoministeriön';
+    const collapsedTitle = 'laki työ- ja elinkeinoministeriön';
+
+    http.route(
+      {
+        match: `${base + consRoot}/list?${baseFilter}&titleContains=${encodeURIComponent(rawTitle).replaceAll('%20', '+')}&keyword=ty%C3%B6`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + consRoot}/list?${baseFilter}&titleContains=${encodeURIComponent(rawTitle).replaceAll('%20', '+')}&keyword=Ty%C3%B6`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + consRoot}/list?${baseFilter}&titleContains=${encodeURIComponent(collapsedTitle).replaceAll('%20', '+')}&keyword=ty%C3%B6`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + consRoot}/list?${baseFilter}&titleContains=${encodeURIComponent(collapsedTitle).replaceAll('%20', '+')}&keyword=Ty%C3%B6`,
+        respond: Response.json([{ akn_uri: uri1 }]),
+      },
+      {
+        match: `${base + consRoot}?${baseFilter}&titleContains=${encodeURIComponent(collapsedTitle).replaceAll('%20', '+')}&keyword=Ty%C3%B6`,
+        respond: page(
+          expression(
+            uri1,
+            '<preface><docTitle>Laki työ- ja elinkeinoministeriön tehtävistä</docTitle></preface><body><p>A</p></body>',
+          ),
+        ),
+      },
+      {
+        match: `${base + consRoot}/list?${baseFilter}&titleContains=${encodeURIComponent(collapsedTitle).replaceAll('%20', '+')}&lastSeen=${encodeURIComponent(uri1)}&keyword=Ty%C3%B6`,
+        respond: Response.json([{ akn_uri: uri2 }]),
+      },
+      {
+        match: `${base + consRoot}?${baseFilter}&titleContains=${encodeURIComponent(collapsedTitle).replaceAll('%20', '+')}&lastSeen=${encodeURIComponent(uri1)}&keyword=Ty%C3%B6`,
+        respond: page(
+          expression(
+            uri2,
+            '<preface><docTitle>Laki työ- ja elinkeinoministeriön virastoista</docTitle></preface><body><p>B</p></body>',
+          ),
+        ),
+      },
+    );
+
+    // Combined NFD + double spaces + lowercase keyword: tries raw -> cap keyword -> collapsed title -> both,
+    // and persists both retry flags across next_cursor pages.
+    const page1 = await runToolContract(searchStatutesTool, {
+      title: rawTitle.normalize('NFD'),
+      keyword: 'työ'.normalize('NFD'),
+      limit: 1,
+    });
+    expectTextParity(page1);
+    const p1 = searchStatutesTool.output.parse(page1.structuredContent);
+    expect(p1.items).toHaveLength(1);
+    expect(p1.items[0]?.number).toBe('10/2020');
+    expect(p1.notices?.some((n) => n.includes('capitalizing'))).toBe(true);
+    expect(p1.notices?.some((n) => n.includes('whitespace'))).toBe(true);
+    expect(p1.next_cursor).toEqual(expect.any(String));
+
+    const page2 = await runToolContract(searchStatutesTool, {
+      title: rawTitle.normalize('NFD'),
+      keyword: 'työ'.normalize('NFD'),
+      limit: 1,
+      cursor: p1.next_cursor,
+    });
+    expectTextParity(page2);
+    const p2 = searchStatutesTool.output.parse(page2.structuredContent);
+    expect(p2.items[0]?.number).toBe('11/2020');
+
+    // Descriptions and filaw_list_reference mention å, ä, and ö.
+    expect(searchStatutesTool.input.shape.title.description).toMatch(/å.*ä.*ö/u);
+    expect(searchStatutesTool.input.shape.keyword.description).toMatch(/å.*ä.*ö/u);
+    expect(searchDecisionsTool.input.shape.keyword.description).toMatch(/å.*ä.*ö/u);
+    expect(searchGovernmentProposalsTool.input.shape.title.description).toMatch(/å.*ä.*ö/u);
+    const refRun = await runToolContract(listReferenceTool, {});
+    const refData = listReferenceTool.output.parse(refRun.structuredContent);
+    expect(refData.search.keywords).toMatch(/å.*ä.*ö/u);
+    expect(refData.abbreviations.find((a) => a.abbreviation === 'PL')?.aliases).toEqual(
+      expect.arrayContaining(['grundlagen', 'grundlagens']),
+    );
+
+    // Empty-page notices across all three search tools mention å, ä, and ö.
+    http.route(
+      {
+        match: `${base + consRoot}/list?limit=5&langAndVersion=fin%40latest&sortBy=number&titleContains=Olematon`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + courtRoot}/list?limit=5&langAndVersion=fin%40&sortBy=number&keyword=Olematon`,
+        respond: Response.json([]),
+      },
+      {
+        match: `${base + proposalRoot}/list?limit=5&langAndVersion=fin%40&sortBy=number&titleContains=Olematon`,
+        respond: Response.json([]),
+      },
+    );
+    const emptyStat = await runToolContract(searchStatutesTool, { title: 'Olematon' });
+    const emptyDec = await runToolContract(searchDecisionsTool, {
+      court: 'KKO',
+      keyword: 'Olematon',
+    });
+    const emptyProp = await runToolContract(searchGovernmentProposalsTool, { title: 'Olematon' });
+    for (const run of [emptyStat, emptyDec, emptyProp]) {
+      expectTextParity(run);
+      const notices = (run.structuredContent as { notices?: string[] }).notices ?? [];
+      expect(notices.some((n) => /å.*ä.*ö/u.test(n))).toBe(true);
+    }
+  });
+
+  it('degrades @latest refresh on renamed rows for 404/403/422/429/500/timeout/malformed XML with retries:0 and notice, while rethrowing abort (V2-F2)', async () => {
+    const root = '/akn/fi/act/statute-consolidated';
+    const makeRenamed = (uri: string, docTitle: string) =>
+      `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRExpression><FRBRuri value="${uri}"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><proprietary source="#organization_fi.finlex"><finlex:isInForce value="true"/><finlex:noteEditorial>nimike muutettu L:lla 68/2018</finlex:noteEditorial></proprietary></meta><preface><p><docTitle>${docTitle}</docTitle></p></preface><body><p>Teksti.</p></body></act></akomaNtoso>`;
+
+    const cases: {
+      num: number;
+      label: string;
+      respond: () => Response | Promise<Response>;
+    }[] = [
+      { num: 90101, label: '404', respond: () => new Response(null, { status: 404 }) },
+      { num: 90102, label: '403', respond: () => new Response(null, { status: 403 }) },
+      { num: 90103, label: '422', respond: () => new Response(null, { status: 422 }) },
+      { num: 90104, label: '429', respond: () => new Response(null, { status: 429 }) },
+      { num: 90105, label: '500', respond: () => new Response(null, { status: 500 }) },
+      {
+        num: 90106,
+        label: 'timeout',
+        respond: () => Promise.reject(new DOMException('timed out', 'TimeoutError')),
+      },
+      {
+        num: 90107,
+        label: 'malformed_xml',
+        respond: () => new Response('<not-valid-xml', { status: 200 }),
+      },
+    ];
+
+    for (const { num, label, respond } of cases) {
+      const title = `Nimenmuutos${num}`;
+      const oldUri = `${root}/2014/${num}/fin@20171115`;
+      const latestPath = `${root}/2014/${num}/fin@latest`;
+      const query = `limit=5&langAndVersion=fin%40latest&sortBy=number&titleContains=${title}`;
+      let latestHits = 0;
+      http.route(
+        { match: `${base + root}/list?${query}`, respond: Response.json([{ akn_uri: oldUri }]) },
+        { match: `${base + root}?${query}`, respond: page(makeRenamed(oldUri, title)) },
+        {
+          match: base + latestPath,
+          respond: () => {
+            latestHits++;
+            return respond();
+          },
+        },
+      );
+
+      const run = await runToolContract(searchStatutesTool, { title, limit: 5 });
+      expectTextParity(run);
+      const data = searchStatutesTool.output.parse(run.structuredContent);
+      expect(data.items, label).toHaveLength(1);
+      expect(data.items[0], label).toMatchObject({
+        number: `${num}/2014`,
+        uri: oldUri,
+        title,
+      });
+      expect(
+        data.notices?.some((n) => n.includes('@latest') && n.includes(`${num}/2014`)),
+        label,
+      ).toBe(true);
+      expect(latestHits, `${label} retries: 0`).toBe(1);
+    }
+
+    // Caller abort during @latest refresh must rethrow.
+    const abortNum = 90108;
+    const abortTitle = `Nimenmuutos${abortNum}`;
+    const abortOldUri = `${root}/2014/${abortNum}/fin@20171115`;
+    const abortLatestPath = `${root}/2014/${abortNum}/fin@latest`;
+    const abortQuery = `limit=5&langAndVersion=fin%40latest&sortBy=number&titleContains=${abortTitle}`;
+    const ac = new AbortController();
+    http.route(
+      {
+        match: `${base + root}/list?${abortQuery}`,
+        respond: Response.json([{ akn_uri: abortOldUri }]),
+      },
+      {
+        match: `${base + root}?${abortQuery}`,
+        respond: page(makeRenamed(abortOldUri, abortTitle)),
+      },
+      {
+        match: base + abortLatestPath,
+        respond: () => {
+          ac.abort();
+          return Promise.reject(ac.signal.reason);
+        },
+      },
+    );
+    const aborted = await runToolContract(
+      searchStatutesTool,
+      { title: abortTitle, limit: 5 },
+      { context: { signal: ac.signal } },
+    );
+    expect(aborted).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+    });
+  });
+
+  it('passes minVersion on @latest refresh in filaw_search_statutes so stale cached @latest refreshes (V2-F5)', async () => {
+    const root = '/akn/fi/act/statute-consolidated';
+    const oldUri = `${root}/2020/55602/fin@20240101`;
+    const newUri = `${root}/2020/55602/fin@20250901`;
+    const latestPath = `${root}/2020/55602/fin@latest`;
+    const makeRenamed = (uri: string, docTitle: string) =>
+      `<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0" xmlns:finlex="http://data.finlex.fi/schema/finlex"><act contains="multipleVersions" name="main"><meta><identification source="#organization_fi.finlex"><FRBRExpression><FRBRuri value="${uri}"/></FRBRExpression><FRBRManifestation><FRBRformat value="xml"/></FRBRManifestation></identification><proprietary source="#organization_fi.finlex"><finlex:isInForce value="true"/><finlex:noteEditorial>nimike muutettu L:lla 10/2025</finlex:noteEditorial></proprietary></meta><preface><p><docTitle>${docTitle}</docTitle></p></preface><body><p>Teksti.</p></body></act></akomaNtoso>`;
+    let serveNew = false;
+    const query = 'limit=5&langAndVersion=fin%40latest&sortBy=number&titleContains=Versiolaki55602';
+
+    http.route(
+      {
+        match: base + latestPath,
+        respond: () =>
+          new Response(
+            makeRenamed(
+              serveNew ? newUri : oldUri,
+              serveNew ? 'Uusi Versiolaki 55602' : 'Versiolaki55602',
+            ),
+          ),
+      },
+      { match: `${base + root}/list?${query}`, respond: Response.json([{ akn_uri: newUri }]) },
+      {
+        match: `${base + root}?${query}`,
+        respond: page(makeRenamed(newUri, 'Versiolaki55602')),
+      },
+    );
+
+    const primed = await getDocument(latestPath, new AbortController().signal);
+    expect(primed && expressionUri(primed)).toBe(oldUri);
+
+    serveNew = true;
+    const run = await runToolContract(searchStatutesTool, { title: 'Versiolaki55602', limit: 5 });
+    expectTextParity(run);
+    const data = searchStatutesTool.output.parse(run.structuredContent);
+    expect(data.items[0]).toMatchObject({
+      number: '55602/2020',
+      uri: newUri,
+      title: 'Uusi Versiolaki 55602',
+      matched_title: 'Versiolaki55602',
+      latest_served_version: '20250901',
+    });
   });
 });

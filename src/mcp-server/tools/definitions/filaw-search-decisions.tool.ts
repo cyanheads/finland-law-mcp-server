@@ -42,7 +42,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
       'Defaults to precedent for KKO and KHO or decision for TT and MAO. The summary archive is available only for KHO.',
     ),
     keyword: searchText.describe(
-      'Exact Finlex keyword label. The first page also tries initial capitalization if there are no matches.',
+      'Exact Finlex keyword label. Write å, ä, and ö as published. The first page also tries initial capitalization if there are no matches.',
     ),
     diary_number: searchText.describe('Exact published diary number, for example S2022/77.'),
   }),
@@ -134,7 +134,7 @@ export const searchDecisionsTool = tool('filaw_search_decisions', {
           ? 'This continuation page has no further matches.'
           : diary_number
             ? 'Check the exact diary number, court, collection and language, or relax other filters.'
-            : 'Keywords match Finlex labels exactly. Use filaw_get_decision to read keywords on a related decision.',
+            : 'Keywords match Finlex labels exactly; write å, ä, and ö as published. Use filaw_get_decision to read keywords on a related decision.',
       );
     }
     return {

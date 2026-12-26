@@ -23,19 +23,18 @@ const defaultLimit = 5;
 const maximumLimit = 10;
 const cursorKey = randomBytes(32);
 const cursorSchema = z.union([
-  z.tuple([z.string(), z.boolean()]),
-  z.tuple([z.string(), z.boolean(), z.string().min(1)]),
+  z.tuple([z.string(), z.boolean(), z.boolean()]),
+  z.tuple([z.string(), z.boolean(), z.boolean(), z.string().min(1)]),
 ]);
 
 /** Supported search result ordering modes. */
 export const searchOrders = ['number', 'recently_changed'] as const;
 export type SearchOrder = (typeof searchOrders)[number];
 
-/** Normalize optional free-text filters before binding them to the search cursor. */
+/** Normalize optional free-text filters to NFC before binding them to the search cursor. */
 export const searchText = z
   .string()
-  .trim()
-  .transform((value) => value || undefined)
+  .transform((value) => value.normalize('NFC').trim() || undefined)
   .optional();
 
 const searchYear = blankNumber(z.number().int().min(1000).max(9999).optional());
@@ -113,12 +112,13 @@ function makeCursor(
   query: string,
   lastSeen: string,
   capitalized: boolean,
+  collapsedTitle: boolean,
   lastSeenModified?: string,
 ): string {
   const tuple =
     lastSeenModified === undefined
-      ? [lastSeen, capitalized]
-      : [lastSeen, capitalized, lastSeenModified];
+      ? [lastSeen, capitalized, collapsedTitle]
+      : [lastSeen, capitalized, collapsedTitle, lastSeenModified];
   const payload = Buffer.from(JSON.stringify(tuple)).toString('base64url');
   return `${payload}.${signature(query, payload).toString('base64url')}`;
 }
@@ -127,7 +127,7 @@ function parseCursor(
   query: string,
   cursor: string,
   order: SearchOrder,
-): { lastSeen: string; capitalized: boolean; lastSeenModified?: string } {
+): { lastSeen: string; capitalized: boolean; collapsedTitle: boolean; lastSeenModified?: string } {
   const invalid = () =>
     validationError('Use a continuation cursor from the preceding page of this search.', {
       reason: 'cursor_mismatch',
@@ -150,7 +150,7 @@ function parseCursor(
   }
   const state = cursorSchema.safeParse(value);
   if (!state.success) throw invalid();
-  const [lastSeen, capitalized, lastSeenModified] = state.data;
+  const [lastSeen, capitalized, collapsedTitle, lastSeenModified] = state.data;
   if (
     (order === 'recently_changed' && lastSeenModified === undefined) ||
     (order === 'number' && lastSeenModified !== undefined)
@@ -160,6 +160,7 @@ function parseCursor(
   return {
     lastSeen,
     capitalized,
+    collapsedTitle,
     ...(lastSeenModified !== undefined && { lastSeenModified }),
   };
 }
@@ -213,6 +214,9 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     normalizedKeyword && firstLetter && /^\p{Ll}$/u.test(firstLetter)
       ? `${firstLetter.toUpperCase()}${normalizedKeyword.slice(firstLetter.length)}`
       : undefined;
+  const collapsed = title?.replace(/\s+/gu, ' ');
+  const collapsibleTitle = collapsed !== undefined && collapsed !== title ? collapsed : undefined;
+  let effectiveTitle = state?.collapsedTitle ? (collapsibleTitle ?? title) : title;
   let keyword = state?.capitalized ? capitalized : normalizedKeyword;
   const filters = {
     limit,
@@ -222,7 +226,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     endYear: input.end_year,
     dateIssued: input.issued_on,
     publishedSince: input.published_since,
-    titleContains: title,
+    titleContains: effectiveTitle,
     typeStatute: statuteType,
     categoryStatute: statuteCategory,
     diaryNumber,
@@ -231,11 +235,46 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
     lastSeenModified: state?.lastSeenModified,
   };
   let listed = await listDocuments(type, { ...filters, keyword }, signal);
-  if (!state && options.capitalizeKeyword && listed.length === 0 && capitalized) {
-    listed = await listDocuments(type, { ...filters, keyword: capitalized }, signal);
-    if (listed.length > 0) {
-      keyword = capitalized;
-      notices.push('Finlex matched the keyword after capitalizing its first letter.');
+  if (!state && listed.length === 0) {
+    const canCapitalize = Boolean(options.capitalizeKeyword && capitalized);
+    if (canCapitalize && capitalized) {
+      listed = await listDocuments(
+        type,
+        { ...filters, titleContains: effectiveTitle, keyword: capitalized },
+        signal,
+      );
+      if (listed.length > 0) {
+        keyword = capitalized;
+        notices.push('Finlex matched the keyword after capitalizing its first letter.');
+      }
+    }
+    if (listed.length === 0 && collapsibleTitle) {
+      listed = await listDocuments(
+        type,
+        { ...filters, titleContains: collapsibleTitle, keyword: normalizedKeyword },
+        signal,
+      );
+      if (listed.length > 0) {
+        effectiveTitle = collapsibleTitle;
+        notices.push(
+          'Finlex matched the title after collapsing repeated or non-standard whitespace to single spaces.',
+        );
+      }
+    }
+    if (listed.length === 0 && canCapitalize && capitalized && collapsibleTitle) {
+      listed = await listDocuments(
+        type,
+        { ...filters, titleContains: collapsibleTitle, keyword: capitalized },
+        signal,
+      );
+      if (listed.length > 0) {
+        effectiveTitle = collapsibleTitle;
+        keyword = capitalized;
+        notices.push('Finlex matched the keyword after capitalizing its first letter.');
+        notices.push(
+          'Finlex matched the title after collapsing repeated or non-standard whitespace to single spaces.',
+        );
+      }
     }
   }
   if (listed.length === 0) return { rows: [], limit, notices };
@@ -257,6 +296,7 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
       query,
       last.akn_uri,
       keyword !== normalizedKeyword,
+      effectiveTitle !== title,
       input.order === 'recently_changed' ? last.modified : undefined,
     );
   }
@@ -271,7 +311,11 @@ export async function searchDocuments(input: SearchInput, options: Options, sign
   // Finlex applies diaryNumber only to the JSON list. Hydrate those matches directly.
   const page =
     diaryNumber === undefined
-      ? await pageDocuments(type, { ...filters, keyword }, signal).catch((error: unknown) => {
+      ? await pageDocuments(
+          type,
+          { ...filters, titleContains: effectiveTitle, keyword },
+          signal,
+        ).catch((error: unknown) => {
           signal.throwIfAborted();
           if (!isOversizedResponse(error)) throw error;
           // The JSON list already supplies the full page membership and continuation.
