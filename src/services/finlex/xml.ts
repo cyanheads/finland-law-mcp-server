@@ -152,15 +152,18 @@ export function isOmission(node: Element): boolean {
 const sectionRepealPattern = /^\s*(\d+(?:\s*[a-z])?)\s*§\s+(?:on kumottu|har upphävts)\b/iu;
 const subsectionRepealPattern =
   /^\s*([1-9]\d*)\s+(?:momentti|mom\.?|momentet)\s+(?:on kumottu|har upphävts)\b/iu;
+const paragraphRepealPattern =
+  /^\s*([1-9]\d*(?:\s*[a-z])?)\s+(?:kohta|punkten|punkt)\s+(?:on kumottu|har upphävts)\b/iu;
 const annexRepealPattern =
   /^\s*(?:liite|bilagan?)\s+(?:([1-9]\d*)\s+)?(?:on kumottu|har upphävts)\b/iu;
 
-/** Parse a Finlex section, subsection, or annex repeal notice into its target kind and identifier. */
+/** Parse a Finlex section, subsection, paragraph, or annex repeal notice into its target kind and identifier. */
 export function repealNoticeTarget(
   text: string,
 ):
   | { kind: 'section'; number: string }
   | { kind: 'subsection'; number: number }
+  | { kind: 'paragraph'; number: string }
   | { kind: 'annex'; number?: number | undefined }
   | undefined {
   const sectionMatch = sectionRepealPattern.exec(text);
@@ -171,6 +174,10 @@ export function repealNoticeTarget(
   if (subsectionMatch?.[1]) {
     const number = Number(subsectionMatch[1]);
     if (Number.isSafeInteger(number)) return { kind: 'subsection', number };
+  }
+  const paragraphMatch = paragraphRepealPattern.exec(text);
+  if (paragraphMatch?.[1]) {
+    return { kind: 'paragraph', number: normalizeIdentifier(paragraphMatch[1]) };
   }
   const annexMatch = annexRepealPattern.exec(text);
   if (annexMatch) {
@@ -238,6 +245,83 @@ export function isNoteAuthorial(node: Element): boolean {
   return node.localName === 'hcontainer' && attr(node, 'name') === 'noteAuthorial';
 }
 
+const fiAdditionNotePattern =
+  /^(?:L|A):lla ([0-9./]+) (?:väliaikaisesti )?lisätty ([1-9]\d*(?: ?[a-z])?)(?: ?(§)| (luku|momentti|mom\.?|kohta))(?=$|[.,;:]| (?!ja\b|sekä\b))/iu;
+const svAdditionNotePattern =
+  /^([1-9]\d*(?: ?[a-z])?)(?: ?(§)| (kap\.?|kapitlet|mom\.?|momentet|punkten|punkt)) har (?:temporärt )?(?:tillfogats|fogats till) genom (?:L|F) ([0-9./]+)(?=$|[ .,;:])/iu;
+
+function additionUnitKind(
+  unit: string,
+): 'chapter' | 'section' | 'subsection' | 'paragraph' | undefined {
+  if (unit === '§') return 'section';
+  if (unit === 'luku' || unit === 'kap' || unit === 'kap.' || unit === 'kapitlet') return 'chapter';
+  if (unit === 'momentti' || unit === 'mom' || unit === 'mom.' || unit === 'momentet')
+    return 'subsection';
+  if (unit === 'kohta' || unit === 'punkten' || unit === 'punkt') return 'paragraph';
+  return undefined;
+}
+
+/**
+ * Parse a Finlex authorial addition remark into its adding act, element kind, and identifier.
+ * Remarks carrying a prior-wording clause are rejected so replacements are never treated as additions.
+ */
+export function additionNoteTarget(
+  text: string,
+):
+  | { act: string; kind: 'chapter' | 'section' | 'subsection' | 'paragraph'; number: string }
+  | undefined {
+  if (isPriorWordingNote(text)) return undefined;
+  const folded = text.replace(/\s+/gu, ' ').trim();
+  const fi = fiAdditionNotePattern.exec(folded);
+  if (fi?.[1] && fi[2]) {
+    const kind = additionUnitKind((fi[3] ?? fi[4] ?? '').toLowerCase());
+    if (kind) {
+      return {
+        act: fi[1].replace(/\.+$/u, ''),
+        kind,
+        number: normalizeIdentifier(fi[2]),
+      };
+    }
+  }
+  const sv = svAdditionNotePattern.exec(folded);
+  if (sv?.[1] && sv[4]) {
+    const kind = additionUnitKind((sv[2] ?? sv[3] ?? '').toLowerCase());
+    if (kind) {
+      return {
+        act: sv[4].replace(/\.+$/u, ''),
+        kind,
+        number: normalizeIdentifier(sv[1]),
+      };
+    }
+  }
+  return undefined;
+}
+
+/** Return the wrapped `<intro>` or `<wrapUp>` when `node` is a sole-child `<level>` container. */
+export function unwrapSoleLevelChild(node: Element): Element | undefined {
+  if (node.localName !== 'level') return undefined;
+  const kids = children(node);
+  const only = kids.length === 1 ? kids[0] : undefined;
+  return only && (only.localName === 'intro' || only.localName === 'wrapUp') ? only : undefined;
+}
+
+/** True when `node` is an `<intro>` or `<wrapUp>` wrapped inside a sole-child `<level>` container. */
+export function isSoleLevelWrapped(node: Element): boolean {
+  if (node.localName !== 'intro' && node.localName !== 'wrapUp') return false;
+  const parent = node.parentElement;
+  return Boolean(parent && unwrapSoleLevelChild(parent) === node);
+}
+
+/** Slot occupied by `node` inside its logical parent: its sole-child `<level>` wrapper if any, else `node`. */
+export function logicalSlot(node: Element): Element {
+  return isSoleLevelWrapped(node) && node.parentElement ? node.parentElement : node;
+}
+
+/** Logical parent element, stepping transparently through a sole-child `<level>` around `<intro>` or `<wrapUp>`. */
+export function logicalParent(node: Element): Element | null {
+  return logicalSlot(node).parentElement;
+}
+
 /**
  * True when repeated siblings in `group` are proven version alternatives: contiguous in their
  * parent (`<hcontainer name="noteAuthorial">` allowed between them), strictly descending adoption
@@ -250,10 +334,10 @@ export function isProvenAlternativeGroup(
 ): boolean {
   if (group.length < 2) return false;
   const firstNode = group[0];
-  const parent = firstNode?.parentElement;
+  const parent = firstNode && logicalParent(firstNode);
   if (!firstNode || !parent) return false;
   const allChildren = children(parent);
-  const indices = group.map((node) => allChildren.indexOf(node));
+  const indices = group.map((node) => allChildren.indexOf(logicalSlot(node)));
   if (indices.some((idx) => idx < 0)) return false;
 
   for (let i = 0; i < group.length - 1; i++) {

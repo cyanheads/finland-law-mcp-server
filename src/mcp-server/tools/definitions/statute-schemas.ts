@@ -16,7 +16,9 @@ export const statute = z
   .string()
   .trim()
   .min(1)
-  .describe('Statute number/year, exact Finlex title, or curated abbreviation.');
+  .describe(
+    'Statute number/year (55/2001 or dated 26.1.2001/55), exact Finlex title (with or without number), curated abbreviation, or recognized short name.',
+  );
 export const day = blankPositiveDate;
 export const version = blankAsUndefined(
   z
@@ -32,7 +34,7 @@ export const selection = {
   ),
   language: inputLanguage,
   asof: day.describe(
-    'Consolidated effective date. Defaults to today in Europe/Helsinki without version.',
+    'Consolidated effective date. Defaults to today in Europe/Helsinki without version, except on filaw_get_statute outline: "chapters" (explicit or auto-selected), where asof is omitted.',
   ),
   version: version.describe('Read an exact consolidated adopted expression. Omit asof.'),
 };
@@ -179,7 +181,12 @@ export const evidence = z
         label: z.string().optional().describe('Controlling adoption label.'),
         act: z.string().optional().describe('Controlling act number/year.'),
         act_uri: z.string().optional().describe('Statute Book URI of the controlling act.'),
-        effective_from: z.string().optional().describe('Recorded commencement date.'),
+        effective_from: z
+          .string()
+          .optional()
+          .describe(
+            'Recorded or commencement-block scoped commencement date; omitted on settled unmapped staggered rows.',
+          ),
         effective_to: z.string().optional().describe('Recorded last effective day.'),
         commencement_label: z
           .string()
@@ -233,6 +240,7 @@ export const issues = z
             'missing_predecessor',
             'ambiguous_element_identity',
             'conflicting_effect',
+            'conflict_not_checked',
             'unconfirmed_restoration',
           ])
           .describe('Reason the available evidence cannot establish effective wording.'),
